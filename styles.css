@@ -504,6 +504,8 @@ body.in-workout #app {
   overflow: hidden;
   margin-bottom: 12px;
   transition: border-color var(--t);
+  content-visibility: auto;
+  contain-intrinsic-size: 0 72px;
 }
 
 .ex-card.completed {
@@ -883,6 +885,8 @@ body.in-workout #app {
   flex-direction: column;
   gap: 10px;
   margin-bottom: 24px;
+  content-visibility: auto;
+  contain-intrinsic-size: 0 180px;
 }
 
 .week-card {

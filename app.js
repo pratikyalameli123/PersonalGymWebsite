@@ -295,10 +295,17 @@ function applyTheme() {
 
 let db = loadData();
 let sessionsCache = null;
+let lastExHistoryCache = null;
+let saveDebounceTimer = null;
 applyTheme();
 
 function saveData() {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
   sessionsCache = null;
+  lastExHistoryCache = null;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
     storageAvailable = true;
@@ -307,6 +314,16 @@ function saveData() {
     storageAvailable = false;
     return false;
   }
+}
+
+function saveDataDebounced() {
+  sessionsCache = null;
+  lastExHistoryCache = null;
+  if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = setTimeout(function () {
+    saveDebounceTimer = null;
+    saveData();
+  }, 250);
 }
 
 if (navigator.storage && navigator.storage.persist) {
@@ -689,25 +706,36 @@ function getLastFinishedForWorkout(workoutId, excludeSessionId) {
 }
 
 function getLastExerciseHistory(exId, excludeSessionId) {
-  const all = getAllSessions();
-  for (let i = 0; i < all.length; i++) {
-    const s = all[i].session;
-    if (!s.finished || s.id === excludeSessionId) continue;
-    if (s.skipped && s.skipped.indexOf(exId) !== -1) continue;
-    const sets = s.sets && s.sets[exId];
-    if (!sets || !sets.length) continue;
-    const hasDone = sets.some(function (st) {
-      return st.a ? (st.a.done || st.b.done) : st.done;
-    });
-    if (hasDone) {
-      return {
-        date: s.date,
-        sets: sets,
-        note: (s.notes && s.notes[exId]) || ''
-      };
+  const key = excludeSessionId || '';
+  if (!lastExHistoryCache || lastExHistoryCache.excludeId !== key) {
+    const map = {};
+    const all = getAllSessions();
+    for (let i = 0; i < all.length; i++) {
+      const s = all[i].session;
+      if (!s.finished || s.id === excludeSessionId) continue;
+      if (!s.sets) continue;
+      const exIds = Object.keys(s.sets);
+      for (let j = 0; j < exIds.length; j++) {
+        const id = exIds[j];
+        if (map[id]) continue;
+        if (s.skipped && s.skipped.indexOf(id) !== -1) continue;
+        const sets = s.sets[id];
+        if (!sets || !sets.length) continue;
+        const hasDone = sets.some(function (st) {
+          return st.a ? (st.a.done || st.b.done) : st.done;
+        });
+        if (hasDone) {
+          map[id] = {
+            date: s.date,
+            sets: sets,
+            note: (s.notes && s.notes[id]) || ''
+          };
+        }
+      }
     }
+    lastExHistoryCache = { excludeId: key, map: map };
   }
-  return null;
+  return lastExHistoryCache.map[exId] || null;
 }
 
 /* Streak: consecutive ISO weeks with all planned workouts completed (current unfinished week never breaks streak) */
@@ -1078,6 +1106,10 @@ function releaseWakeLock() {
 }
 
 document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'hidden') {
+    if (saveDebounceTimer) saveData();
+    return;
+  }
   if (document.visibilityState === 'visible') {
     if (ui.screen === 'workout') requestWakeLock();
     const todayStr = toLocalDateStr(new Date());
@@ -1086,6 +1118,10 @@ document.addEventListener('visibilitychange', function () {
       render();
     }
   }
+});
+
+window.addEventListener('pagehide', function () {
+  if (saveDebounceTimer) saveData();
 });
 
 function unlockAudio() {
@@ -2239,7 +2275,7 @@ function bindWorkoutEvents() {
   if (sessionNoteInp) {
     sessionNoteInp.addEventListener('input', function () {
       session.sessionNote = sessionNoteInp.value;
-      saveData();
+      saveDataDebounced();
     });
   }
 
@@ -2284,7 +2320,7 @@ function bindWorkoutEvents() {
         const info = getTargetSetObj(el);
         const val = parseFloat(el.value);
         info.target.weight = isNaN(val) ? 0 : Math.max(0, val);
-        saveData();
+        saveDataDebounced();
       });
       return;
     }
@@ -2505,7 +2541,7 @@ function bindFinishEvents() {
       const s = getSessionByRef({ weekKey: f.weekKey, sessionId: f.sessionId });
       if (s) {
         s.sessionNote = noteInput.value;
-        saveData();
+        saveDataDebounced();
       }
     });
   }
@@ -2517,7 +2553,7 @@ function bindFinishEvents() {
         text: tpNote.value,
         workoutId: tpWorkout.value ? Number(tpWorkout.value) : null
       };
-      saveData();
+      saveDataDebounced();
     };
     tpNote.addEventListener('input', saveTomorrow);
     tpWorkout.addEventListener('change', saveTomorrow);
@@ -2807,7 +2843,7 @@ function renderHistoryResultsHtml() {
     }).join('');
   }
 
-  return calendarHtml + selectedDayHtml + monthsHtml;
+  return calendarHtml + '<div id="history-day-detail">' + selectedDayHtml + '</div>' + monthsHtml;
 }
 
 function renderHistoryHtml() {
@@ -2922,7 +2958,17 @@ function bindHistoryResultEvents() {
     btn.onclick = function () {
       ui.selectedHistoryDate = btn.dataset.calDate;
       ui.editingSet = null;
-      render();
+      document.querySelectorAll('.cal-day.is-selected').forEach(function (el) {
+        el.classList.remove('is-selected');
+      });
+      btn.classList.add('is-selected');
+      const dayEl = document.getElementById('history-day-detail');
+      if (dayEl) {
+        dayEl.innerHTML = renderSelectedDayDetailHtml(getSessionsByDateMap());
+        bindSessionDetailActions(dayEl);
+      } else {
+        render();
+      }
     };
   });
 
@@ -2939,7 +2985,12 @@ function bindHistoryResultEvents() {
     btn.onclick = function () { exportMonthCsv(btn.dataset.exportCsv); };
   });
 
-  document.querySelectorAll('[data-delete-session-id]').forEach(function (btn) {
+  bindSessionDetailActions(document);
+}
+
+function bindSessionDetailActions(root) {
+  const scope = root || document;
+  scope.querySelectorAll('[data-delete-session-id]').forEach(function (btn) {
     btn.onclick = function () {
       const wk = btn.dataset.deleteSessionWk;
       const sid = btn.dataset.deleteSessionId;
@@ -2957,7 +3008,7 @@ function bindHistoryResultEvents() {
     };
   });
 
-  document.querySelectorAll('[data-edit-set]').forEach(function (btn) {
+  scope.querySelectorAll('[data-edit-set]').forEach(function (btn) {
     btn.onclick = function () {
       ui.editingSet = {
         weekKey: btn.dataset.wk,
@@ -3511,7 +3562,7 @@ function bindEditPlanEvents() {
       const val = inp.value.trim();
       if (val && db.plan.exercises[exId]) {
         db.plan.exercises[exId].name = val;
-        saveData();
+        saveDataDebounced();
       }
     });
   });
@@ -3521,7 +3572,7 @@ function bindEditPlanEvents() {
       const exId = inp.dataset.planCue;
       if (db.plan.exercises[exId]) {
         db.plan.exercises[exId].cue = inp.value.trim();
-        saveData();
+        saveDataDebounced();
       }
     });
   });
