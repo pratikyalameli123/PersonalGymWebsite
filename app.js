@@ -2019,7 +2019,13 @@ function getExerciseMuscleGroup(ex) {
 function getWeeklyMuscleSets() {
   const curKey = getISOWeekInfo(new Date()).key;
   const wk = db.weeks[curKey];
-  const counts = { Chest: 0, Back: 0, Shoulders: 0, Arms: 0, Legs: 0 };
+  const counts = {
+    Chest: { sets: 0, kg: 0, exercises: {} },
+    Back: { sets: 0, kg: 0, exercises: {} },
+    Shoulders: { sets: 0, kg: 0, exercises: {} },
+    Arms: { sets: 0, kg: 0, exercises: {} },
+    Legs: { sets: 0, kg: 0, exercises: {} }
+  };
   if (!wk || !Array.isArray(wk.sessions)) return counts;
   wk.sessions.forEach(function (s) {
     if (!s.finished || !s.sets) return;
@@ -2029,18 +2035,31 @@ function getWeeklyMuscleSets() {
       const ex = getExerciseDef(item.exId, s);
       const sets = s.sets[item.exId] || [];
       let doneCount = 0;
+      let doneKg = 0;
+      const excludeVol = !!(ex.excludeFromVolume || isAssistedExercise(ex));
       sets.forEach(function (st) {
         if (ex.superset) {
-          if (st.a && st.a.done) doneCount += 1;
-          if (st.b && st.b.done) doneCount += 1;
+          if (st.a && st.a.done) {
+            doneCount += 1;
+            doneKg += (Number(st.a.reps) || 0) * (Number(st.a.weight) || 0);
+          }
+          if (st.b && st.b.done) {
+            doneCount += 1;
+            doneKg += (Number(st.b.reps) || 0) * (Number(st.b.weight) || 0);
+          }
         } else if (st.done) {
           doneCount += 1;
+          if (!excludeVol) {
+            doneKg += (Number(st.reps) || 0) * (Number(st.weight) || 0);
+          }
         }
       });
       if (doneCount > 0) {
         const grp = getExerciseMuscleGroup(ex);
-        if (counts[grp] === undefined) counts[grp] = 0;
-        counts[grp] += doneCount;
+        if (!counts[grp]) counts[grp] = { sets: 0, kg: 0, exercises: {} };
+        counts[grp].sets += doneCount;
+        counts[grp].kg += doneKg;
+        counts[grp].exercises[ex.name] = true;
       }
     });
   });
@@ -2176,24 +2195,28 @@ function renderProgressHtml() {
 
   const muscleCounts = getWeeklyMuscleSets();
   const muscleKeys = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs'];
-  if (muscleCounts.Other > 0) muscleKeys.push('Other');
-  const maxMuscle = Math.max(1, Math.max.apply(null, muscleKeys.map(function (k) { return muscleCounts[k] || 0; })));
+  if (muscleCounts.Other && muscleCounts.Other.sets > 0) muscleKeys.push('Other');
+  const maxMuscle = Math.max(1, Math.max.apply(null, muscleKeys.map(function (k) { return (muscleCounts[k] && muscleCounts[k].sets) || 0; })));
   const muscleHtml =
     '<div class="card stack-sm">' +
       '<div class="between">' +
         '<div class="h2">This week by muscle</div>' +
-        '<div class="label">Working sets</div>' +
+        '<div class="label">Sets &amp; kg</div>' +
       '</div>' +
       muscleKeys.map(function (k) {
-        const c = muscleCounts[k] || 0;
+        const entry = muscleCounts[k] || { sets: 0, kg: 0, exercises: {} };
+        const c = entry.sets;
+        const kgRounded = Math.round(entry.kg);
+        const exNames = Object.keys(entry.exercises);
         const pct = c > 0 ? Math.max(6, Math.round((c / maxMuscle) * 100)) : 0;
         return (
           '<div class="muscle-row">' +
             '<div class="between" style="font-size:13px;">' +
               '<span style="font-weight:500;">' + escapeHtml(k) + '</span>' +
-              '<span class="label tabular">' + c + ' set' + (c === 1 ? '' : 's') + '</span>' +
+              '<span class="label tabular">' + c + ' set' + (c === 1 ? '' : 's') + (kgRounded > 0 ? ' · ' + formatWeight(kgRounded) + ' kg' : '') + '</span>' +
             '</div>' +
             '<div class="muscle-bar-track"><div class="muscle-bar-fill" style="width:' + pct + '%;"></div></div>' +
+            (exNames.length ? '<div class="label" style="font-size:12px;">' + escapeHtml(exNames.join(', ')) + '</div>' : '') +
           '</div>'
         );
       }).join('') +
