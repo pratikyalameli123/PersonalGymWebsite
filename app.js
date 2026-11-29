@@ -1969,18 +1969,20 @@ function buildExerciseProgress(exId) {
   };
 }
 
-function getAllTimeStats() {
+function getThisWeekStats() {
+  const curKey = getISOWeekInfo(new Date()).key;
+  const wk = db.weeks[curKey];
   let totalWorkouts = 0;
   let totalVolume = 0;
-  getAllSessions().forEach(function (entry) {
-    const s = entry.session;
-    if (!s.finished) return;
-    const st = getSessionStats(s);
-    if (hasLoggedWork(s)) {
-      totalWorkouts += 1;
-      totalVolume += st.volume;
-    }
-  });
+  if (wk && Array.isArray(wk.sessions)) {
+    wk.sessions.forEach(function (s) {
+      if (!s.finished) return;
+      if (hasLoggedWork(s)) {
+        totalWorkouts += 1;
+        totalVolume += getSessionStats(s).volume;
+      }
+    });
+  }
   return { totalWorkouts: totalWorkouts, totalVolume: Math.round(totalVolume) };
 }
 
@@ -2086,11 +2088,6 @@ function renderProgressHtml() {
       ? formatWeight(data.bestSet.weight) + ' kg x ' + data.bestSet.reps
       : '-';
 
-    const secondStatLabel = data.assisted ? 'Least assistance' : 'Est. 1RM (Epley)';
-    const secondStatVal = data.assisted
-      ? (data.bestSet ? formatWeight(data.bestSet.weight) + ' kg' : '-')
-      : (data.best1RM > 0 ? formatWeight(data.best1RM) + ' kg' : '-');
-
     const topChartTitle = data.assisted
       ? 'Assistance weight over time (kg · lower is better)'
       : 'Top-set weight over time (kg)';
@@ -2101,20 +2098,11 @@ function renderProgressHtml() {
     exSectionHtml =
       '<div class="stack-sm">' +
         '<select id="progress-ex-select" class="select-input" aria-label="Select exercise">' + optionsHtml + '</select>' +
-        '<div class="stat-grid">' +
-          '<div class="stat-box"><div class="label">' + (data.assisted ? 'Best set (assist)' : 'Best set') + '</div><div class="stat-num tabular">' + escapeHtml(bestLabel) + '</div></div>' +
-          '<div class="stat-box"><div class="label">' + escapeHtml(secondStatLabel) + '</div><div class="stat-num tabular">' + escapeHtml(secondStatVal) + '</div></div>' +
-        '</div>' +
+        '<div class="stat-box"><div class="label">' + (data.assisted ? 'Best set (assist)' : 'Best set') + '</div><div class="stat-num tabular">' + escapeHtml(bestLabel) + '</div></div>' +
         '<div class="card stack-sm">' +
           '<div class="label">' + escapeHtml(topChartTitle) + '</div>' +
           renderLineChartSvg(data.weightPoints, { height: 135, color: 'var(--text)', ariaLabel: topChartTitle }) +
         '</div>' +
-        (!data.assisted && data.e1rmPoints.length
-          ? '<div class="card stack-sm">' +
-              '<div class="label">Est. 1RM over time (kg)</div>' +
-              renderLineChartSvg(data.e1rmPoints, { height: 125, color: 'var(--accent)', ariaLabel: 'Estimated 1RM over time' }) +
-            '</div>'
-          : '') +
         '<div class="card stack-sm">' +
           '<div class="label">' + escapeHtml(volChartTitle) + '</div>' +
           renderBarChartSvg(data.volPoints, { height: 100, ariaLabel: volChartTitle }) +
@@ -2122,7 +2110,7 @@ function renderProgressHtml() {
       '</div>';
   }
 
-  const allTime = getAllTimeStats();
+  const weekStats = getThisWeekStats();
   const prRowsHtml = loggedIds.map(function (id) {
     const pData = buildExerciseProgress(id);
     if (!pData.bestSet) return '';
@@ -2137,8 +2125,8 @@ function renderProgressHtml() {
   const summaryHtml =
     '<div class="stack-sm">' +
       '<div class="stat-grid">' +
-        '<div class="stat-box"><div class="label">Total workouts</div><div class="stat-num tabular">' + allTime.totalWorkouts + '</div></div>' +
-        '<div class="stat-box"><div class="label">Lifetime volume (kg)</div><div class="stat-num tabular">' + formatWeight(allTime.totalVolume) + '</div></div>' +
+        '<div class="stat-box"><div class="label">Workouts this week</div><div class="stat-num tabular">' + weekStats.totalWorkouts + '</div></div>' +
+        '<div class="stat-box"><div class="label">Volume this week (kg)</div><div class="stat-num tabular">' + formatWeight(weekStats.totalVolume) + '</div></div>' +
       '</div>' +
       (prRowsHtml
         ? '<div class="card stack-sm">' +
@@ -2222,34 +2210,12 @@ function renderProgressHtml() {
       }).join('') +
     '</div>';
 
-  const calcW = 60;
-  const calcR = 8;
-  const init1RM = calcEpley1RM(calcW, calcR);
-  const repMaxHtml =
-    '<div class="card stack-sm">' +
-      '<div class="between">' +
-        '<div class="h2">1RM calculator</div>' +
-        '<span id="rm-out-1rm" class="pr-tag tabular">' + formatWeight(init1RM) + ' kg</span>' +
-      '</div>' +
-      '<div class="plan-grid" style="grid-template-columns:1fr 1fr;">' +
-        '<div class="field-stack"><label class="label" for="rm-weight-inp">Weight (kg)</label><input type="number" inputmode="decimal" step="any" id="rm-weight-inp" class="note-input tabular" value="' + calcW + '"></div>' +
-        '<div class="field-stack"><label class="label" for="rm-reps-inp">Reps</label><input type="number" inputmode="numeric" id="rm-reps-inp" class="note-input tabular" value="' + calcR + '"></div>' +
-      '</div>' +
-      '<div id="rm-grid" class="repmax-grid">' +
-        [3, 5, 8, 10].map(function (r) {
-          const est = Math.round((init1RM / (1 + r / 30)) * 10) / 10;
-          return '<div class="repmax-box"><div class="label">' + r + 'RM</div><div class="tabular" style="font-weight:700;font-size:14px;">' + formatWeight(est) + '</div></div>';
-        }).join('') +
-      '</div>' +
-    '</div>';
-
   return (
     '<div class="stack">' +
       '<h1 class="h1">Progress</h1>' +
       summaryHtml +
       muscleHtml +
       exSectionHtml +
-      repMaxHtml +
       weekVolHtml +
       bwHtml +
     '</div>'
@@ -2293,26 +2259,6 @@ function bindProgressEvents() {
       saveData();
       render();
     };
-  }
-  const rmW = document.getElementById('rm-weight-inp');
-  const rmR = document.getElementById('rm-reps-inp');
-  if (rmW && rmR) {
-    const updateRM = function () {
-      const w = parseFloat(rmW.value) || 0;
-      const r = parseInt(rmR.value, 10) || 0;
-      const e1rm = calcEpley1RM(w, r);
-      const outEl = document.getElementById('rm-out-1rm');
-      const gridEl = document.getElementById('rm-grid');
-      if (outEl) outEl.textContent = formatWeight(e1rm) + ' kg';
-      if (gridEl) {
-        gridEl.innerHTML = [3, 5, 8, 10].map(function (rep) {
-          const est = e1rm > 0 ? Math.round((e1rm / (1 + rep / 30)) * 10) / 10 : 0;
-          return '<div class="repmax-box"><div class="label">' + rep + 'RM</div><div class="tabular" style="font-weight:700;font-size:14px;">' + formatWeight(est) + '</div></div>';
-        }).join('');
-      }
-    };
-    rmW.addEventListener('input', updateRM);
-    rmR.addEventListener('input', updateRM);
   }
 }
 
