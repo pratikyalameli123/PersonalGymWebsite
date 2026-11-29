@@ -727,6 +727,98 @@ body.in-workout #app {
   font-weight: 700;
 }
 
+.rest-progress-track {
+  height: 4px;
+  width: 100%;
+  background: var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.rest-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  width: 100%;
+  transition: width 220ms linear;
+}
+
+/* Plate calculator visual barbell */
+.plate-bar-viz {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 74px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.plate-shaft {
+  height: 8px;
+  width: 44px;
+  background: var(--muted);
+  border-radius: 4px;
+  opacity: 0.65;
+}
+
+.plate-collar {
+  width: 8px;
+  height: 22px;
+  background: var(--text);
+  border-radius: 2px;
+}
+
+.plate-pill {
+  min-width: 24px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Weekly muscle volume & 1RM grid */
+.muscle-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.muscle-bar-track {
+  height: 7px;
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.muscle-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+}
+
+.repmax-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.repmax-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 6px;
+  text-align: center;
+}
+
 /* Bottom navigation (4 tabs) */
 .bottom-nav {
   position: fixed;

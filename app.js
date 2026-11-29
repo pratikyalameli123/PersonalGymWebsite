@@ -1193,10 +1193,11 @@ function vibrate(pattern) {
 /* ============================================================
    REST TIMER (end-timestamp based)
    ============================================================ */
-const restState = { endAt: null, nextLabel: '', interval: null };
+const restState = { endAt: null, totalMs: 0, nextLabel: '', interval: null };
 
 function startRestTimer(seconds, nextLabel) {
-  restState.endAt = Date.now() + seconds * 1000;
+  restState.totalMs = Math.max(1000, seconds * 1000);
+  restState.endAt = Date.now() + restState.totalMs;
   restState.nextLabel = nextLabel;
   renderRestBar();
   if (restState.interval) clearInterval(restState.interval);
@@ -1206,11 +1207,13 @@ function startRestTimer(seconds, nextLabel) {
 function adjustRestTimer(deltaSec) {
   if (!restState.endAt) return;
   restState.endAt = Math.max(Date.now() + 1000, restState.endAt + deltaSec * 1000);
+  restState.totalMs = Math.max(restState.totalMs || 1000, restState.endAt - Date.now());
   renderRestBar();
 }
 
 function stopRestTimer() {
   restState.endAt = null;
+  restState.totalMs = 0;
   restState.nextLabel = '';
   if (restState.interval) {
     clearInterval(restState.interval);
@@ -1221,7 +1224,8 @@ function stopRestTimer() {
 
 function tickRestTimer() {
   if (!restState.endAt) return;
-  const remaining = Math.ceil((restState.endAt - Date.now()) / 1000);
+  const remainingMs = restState.endAt - Date.now();
+  const remaining = Math.ceil(remainingMs / 1000);
   if (remaining <= 0) {
     stopRestTimer();
     vibrate([150, 80, 150]);
@@ -1230,6 +1234,11 @@ function tickRestTimer() {
   }
   const el = document.getElementById('rest-clock');
   if (el) el.textContent = formatClock(remaining);
+  const fill = document.getElementById('rest-progress-fill');
+  if (fill && restState.totalMs > 0) {
+    const pct = Math.max(0, Math.min(100, (remainingMs / restState.totalMs) * 100));
+    fill.style.width = pct.toFixed(1) + '%';
+  }
 }
 
 function renderRestBar() {
@@ -1239,7 +1248,9 @@ function renderRestBar() {
     bar.innerHTML = '';
     return;
   }
-  const remaining = Math.max(0, Math.ceil((restState.endAt - Date.now()) / 1000));
+  const remainingMs = Math.max(0, restState.endAt - Date.now());
+  const remaining = Math.ceil(remainingMs / 1000);
+  const pct = restState.totalMs > 0 ? Math.max(0, Math.min(100, (remainingMs / restState.totalMs) * 100)) : 100;
   bar.classList.remove('hidden');
   bar.innerHTML =
     '<div class="rest-inner">' +
@@ -1254,6 +1265,7 @@ function renderRestBar() {
           '<button type="button" class="btn btn-primary btn-sm" style="width:auto;padding:0 16px;" id="rest-skip" aria-label="Skip rest">Skip</button>' +
         '</div>' +
       '</div>' +
+      '<div class="rest-progress-track"><div id="rest-progress-fill" class="rest-progress-fill" style="width:' + pct.toFixed(1) + '%;"></div></div>' +
       '<div class="label">Next: ' + escapeHtml(restState.nextLabel) + '</div>' +
     '</div>';
 
@@ -1525,6 +1537,94 @@ function showAlert(title, message, onOk) {
   }
   root.onclick = function (e) { if (e.target === root) close(); };
   document.getElementById('modal-alert-ok').onclick = close;
+}
+
+function calcPlatesPerSide(totalKg, barKg) {
+  const avail = [25, 20, 15, 10, 5, 2.5, 1.25];
+  let rem = Math.max(0, (totalKg - barKg) / 2);
+  const plates = [];
+  avail.forEach(function (p) {
+    while (rem + 0.001 >= p) {
+      plates.push(p);
+      rem = Math.round((rem - p) * 100) / 100;
+    }
+  });
+  return { plates: plates, remainder: rem };
+}
+
+function openPlateCalculatorModal(initialWeight) {
+  const root = document.getElementById('modal-root');
+  root.className = 'modal-backdrop';
+  let barKg = 20;
+  let targetKg = initialWeight > 20 ? initialWeight : 60;
+
+  function renderModal() {
+    const res = calcPlatesPerSide(targetKg, barKg);
+    const heights = { 25: 52, 20: 48, 15: 42, 10: 36, 5: 30, 2.5: 24, 1.25: 20 };
+    const platesHtml = res.plates.map(function (p) {
+      return '<span class="plate-pill tabular" style="height:' + (heights[p] || 30) + 'px;">' + p + '</span>';
+    }).join('');
+    const summaryText = targetKg <= barKg
+      ? 'Bar only (' + barKg + ' kg)'
+      : (res.plates.length
+          ? 'Per side: ' + res.plates.join(' + ') + ' kg' + (res.remainder > 0.01 ? ' (approx)' : '')
+          : 'No standard plates needed');
+
+    const bodyEl = document.getElementById('plate-calc-body');
+    if (bodyEl) {
+      bodyEl.innerHTML =
+        '<div class="plate-bar-viz">' +
+          '<div class="plate-shaft"></div>' +
+          '<div class="plate-collar"></div>' +
+          (platesHtml || '<span class="label">Bar only</span>') +
+        '</div>' +
+        '<div class="label tabular" style="text-align:center;font-size:14px;color:var(--text);font-weight:600;">' + escapeHtml(summaryText) + '</div>';
+    }
+  }
+
+  root.innerHTML =
+    '<div class="modal-sheet" role="dialog" aria-modal="true" aria-label="Barbell plate calculator">' +
+      '<div class="between">' +
+        '<div class="h2">Plate calculator</div>' +
+        '<button type="button" class="btn btn-ghost btn-sm" id="plate-close-btn">Close</button>' +
+      '</div>' +
+      '<div class="row">' +
+        '<div class="field-stack" style="flex:1;">' +
+          '<label class="label" for="plate-target-inp">Target weight (kg)</label>' +
+          '<input type="number" inputmode="decimal" step="any" id="plate-target-inp" class="note-input tabular" value="' + formatWeight(targetKg) + '">' +
+        '</div>' +
+        '<div class="field-stack" style="width:110px;">' +
+          '<label class="label" for="plate-bar-sel">Bar</label>' +
+          '<select id="plate-bar-sel" class="select-input">' +
+            '<option value="20">20 kg</option>' +
+            '<option value="15">15 kg</option>' +
+            '<option value="10">10 kg</option>' +
+          '</select>' +
+        '</div>' +
+      '</div>' +
+      '<div id="plate-calc-body" class="stack-sm"></div>' +
+    '</div>';
+
+  renderModal();
+  document.getElementById('plate-close-btn').onclick = function () {
+    root.className = 'hidden';
+    root.innerHTML = '';
+  };
+  root.onclick = function (e) {
+    if (e.target === root) {
+      root.className = 'hidden';
+      root.innerHTML = '';
+    }
+  };
+  document.getElementById('plate-target-inp').addEventListener('input', function (e) {
+    const v = parseFloat(e.target.value);
+    targetKg = isNaN(v) ? 0 : Math.max(0, v);
+    renderModal();
+  });
+  document.getElementById('plate-bar-sel').onchange = function (e) {
+    barKg = Number(e.target.value) || 20;
+    renderModal();
+  };
 }
 
 /* ============================================================
@@ -1906,6 +2006,47 @@ function getLast12WeeksVolumeBars() {
   });
 }
 
+function getExerciseMuscleGroup(ex) {
+  const n = ((ex && ex.name) || '').toLowerCase();
+  if (/leg|squat|deadlift|rdl|hamstring|calf|lunge/.test(n)) return 'Legs';
+  if (/shoulder|lateral|rear delt|delt|military/.test(n)) return 'Shoulders';
+  if (/curl|tricep|pushdown|rope extension/.test(n)) return 'Arms';
+  if (/pull|lat|row/.test(n)) return 'Back';
+  if (/chest|pec|bench|fly/.test(n)) return 'Chest';
+  return 'Other';
+}
+
+function getWeeklyMuscleSets() {
+  const curKey = getISOWeekInfo(new Date()).key;
+  const wk = db.weeks[curKey];
+  const counts = { Chest: 0, Back: 0, Shoulders: 0, Arms: 0, Legs: 0 };
+  if (!wk || !Array.isArray(wk.sessions)) return counts;
+  wk.sessions.forEach(function (s) {
+    if (!s.finished || !s.sets) return;
+    const def = getSessionWorkoutMeta(s);
+    def.items.forEach(function (item) {
+      if (s.skipped && s.skipped.indexOf(item.exId) !== -1) return;
+      const ex = getExerciseDef(item.exId, s);
+      const sets = s.sets[item.exId] || [];
+      let doneCount = 0;
+      sets.forEach(function (st) {
+        if (ex.superset) {
+          if (st.a && st.a.done) doneCount += 1;
+          if (st.b && st.b.done) doneCount += 1;
+        } else if (st.done) {
+          doneCount += 1;
+        }
+      });
+      if (doneCount > 0) {
+        const grp = getExerciseMuscleGroup(ex);
+        if (counts[grp] === undefined) counts[grp] = 0;
+        counts[grp] += doneCount;
+      }
+    });
+  });
+  return counts;
+}
+
 function renderProgressHtml() {
   const loggedIds = getLoggedExerciseIds();
   if (loggedIds.length && (!ui.progressExId || loggedIds.indexOf(ui.progressExId) === -1)) {
@@ -2033,11 +2174,59 @@ function renderProgressHtml() {
         : '<div class="label">No bodyweight entries yet.</div>') +
     '</div>';
 
+  const muscleCounts = getWeeklyMuscleSets();
+  const muscleKeys = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs'];
+  if (muscleCounts.Other > 0) muscleKeys.push('Other');
+  const maxMuscle = Math.max(1, Math.max.apply(null, muscleKeys.map(function (k) { return muscleCounts[k] || 0; })));
+  const muscleHtml =
+    '<div class="card stack-sm">' +
+      '<div class="between">' +
+        '<div class="h2">This week by muscle</div>' +
+        '<div class="label">Working sets</div>' +
+      '</div>' +
+      muscleKeys.map(function (k) {
+        const c = muscleCounts[k] || 0;
+        const pct = c > 0 ? Math.max(6, Math.round((c / maxMuscle) * 100)) : 0;
+        return (
+          '<div class="muscle-row">' +
+            '<div class="between" style="font-size:13px;">' +
+              '<span style="font-weight:500;">' + escapeHtml(k) + '</span>' +
+              '<span class="label tabular">' + c + ' set' + (c === 1 ? '' : 's') + '</span>' +
+            '</div>' +
+            '<div class="muscle-bar-track"><div class="muscle-bar-fill" style="width:' + pct + '%;"></div></div>' +
+          '</div>'
+        );
+      }).join('') +
+    '</div>';
+
+  const calcW = 60;
+  const calcR = 8;
+  const init1RM = calcEpley1RM(calcW, calcR);
+  const repMaxHtml =
+    '<div class="card stack-sm">' +
+      '<div class="between">' +
+        '<div class="h2">1RM calculator</div>' +
+        '<span id="rm-out-1rm" class="pr-tag tabular">' + formatWeight(init1RM) + ' kg</span>' +
+      '</div>' +
+      '<div class="plan-grid" style="grid-template-columns:1fr 1fr;">' +
+        '<div class="field-stack"><label class="label" for="rm-weight-inp">Weight (kg)</label><input type="number" inputmode="decimal" step="any" id="rm-weight-inp" class="note-input tabular" value="' + calcW + '"></div>' +
+        '<div class="field-stack"><label class="label" for="rm-reps-inp">Reps</label><input type="number" inputmode="numeric" id="rm-reps-inp" class="note-input tabular" value="' + calcR + '"></div>' +
+      '</div>' +
+      '<div id="rm-grid" class="repmax-grid">' +
+        [3, 5, 8, 10].map(function (r) {
+          const est = Math.round((init1RM / (1 + r / 30)) * 10) / 10;
+          return '<div class="repmax-box"><div class="label">' + r + 'RM</div><div class="tabular" style="font-weight:700;font-size:14px;">' + formatWeight(est) + '</div></div>';
+        }).join('') +
+      '</div>' +
+    '</div>';
+
   return (
     '<div class="stack">' +
       '<h1 class="h1">Progress</h1>' +
       summaryHtml +
+      muscleHtml +
       exSectionHtml +
+      repMaxHtml +
       weekVolHtml +
       bwHtml +
     '</div>'
@@ -2081,6 +2270,26 @@ function bindProgressEvents() {
       saveData();
       render();
     };
+  }
+  const rmW = document.getElementById('rm-weight-inp');
+  const rmR = document.getElementById('rm-reps-inp');
+  if (rmW && rmR) {
+    const updateRM = function () {
+      const w = parseFloat(rmW.value) || 0;
+      const r = parseInt(rmR.value, 10) || 0;
+      const e1rm = calcEpley1RM(w, r);
+      const outEl = document.getElementById('rm-out-1rm');
+      const gridEl = document.getElementById('rm-grid');
+      if (outEl) outEl.textContent = formatWeight(e1rm) + ' kg';
+      if (gridEl) {
+        gridEl.innerHTML = [3, 5, 8, 10].map(function (rep) {
+          const est = e1rm > 0 ? Math.round((e1rm / (1 + rep / 30)) * 10) / 10 : 0;
+          return '<div class="repmax-box"><div class="label">' + rep + 'RM</div><div class="tabular" style="font-weight:700;font-size:14px;">' + formatWeight(est) + '</div></div>';
+        }).join('');
+      }
+    };
+    rmW.addEventListener('input', updateRM);
+    rmR.addEventListener('input', updateRM);
   }
 }
 
@@ -2306,6 +2515,7 @@ function renderWorkoutHtml() {
     '</header>' +
     '<div class="utility-bar">' +
       (hasPrevWorkout ? '<button type="button" class="btn btn-secondary btn-sm" id="repeat-last-btn" aria-label="Repeat last session">Repeat last session</button>' : '') +
+      '<button type="button" class="btn btn-secondary btn-sm" id="plate-calc-btn" aria-label="Open plate calculator">Plates</button>' +
       '<button type="button" class="btn btn-ghost btn-sm" id="reset-workout-btn" aria-label="Reset workout">Reset workout</button>' +
     '</div>' +
     '<div>' + cardsHtml + '</div>' +
@@ -2396,6 +2606,13 @@ function bindWorkoutEvents() {
       });
       saveData();
       render();
+    };
+  }
+
+  const plateBtn = document.getElementById('plate-calc-btn');
+  if (plateBtn) {
+    plateBtn.onclick = function () {
+      openPlateCalculatorModal(60);
     };
   }
 
