@@ -294,9 +294,11 @@ function applyTheme() {
 }
 
 let db = loadData();
+let sessionsCache = null;
 applyTheme();
 
 function saveData() {
+  sessionsCache = null;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
     storageAvailable = true;
@@ -639,6 +641,7 @@ function getSessionTimestamp(s) {
 }
 
 function getAllSessions() {
+  if (sessionsCache) return sessionsCache;
   const list = [];
   Object.keys(db.weeks).forEach(function (wk) {
     const arr = (db.weeks[wk] && db.weeks[wk].sessions) || [];
@@ -647,6 +650,7 @@ function getAllSessions() {
   list.sort(function (a, b) {
     return getSessionTimestamp(b.session) - getSessionTimestamp(a.session);
   });
+  sessionsCache = list;
   return list;
 }
 
@@ -1248,6 +1252,26 @@ function startMediaAnimationForOpenCard() {
   }, 800);
 }
 
+const preloadedMediaUrls = {};
+function preloadNextExerciseMedia(session) {
+  if (!session) return;
+  const def = getSessionWorkoutMeta(session);
+  const start = Math.max(0, ui.openExIndex + 1);
+  for (let i = start; i < def.items.length; i++) {
+    if (!isExerciseComplete(session, def.items[i])) {
+      const exId = def.items[i].exId;
+      const ex = getExerciseDef(exId, session);
+      getExerciseMediaUrls(exId, ex).forEach(function (url) {
+        if (!url || preloadedMediaUrls[url]) return;
+        preloadedMediaUrls[url] = true;
+        const img = new Image();
+        img.src = url;
+      });
+      break;
+    }
+  }
+}
+
 /* ============================================================
    SVG ICONS, CHARTS & ESCAPING
    ============================================================ */
@@ -1472,6 +1496,7 @@ function render() {
     app.innerHTML = banner + renderWorkoutHtml();
     bindWorkoutEvents();
     startMediaAnimationForOpenCard();
+    preloadNextExerciseMedia(getSessionByRef(ui.activeSessionRef));
   } else if (ui.screen === 'finish') {
     app.innerHTML = banner + renderFinishHtml();
     bindFinishEvents();
@@ -2268,22 +2293,28 @@ function bindWorkoutEvents() {
       const info = getTargetSetObj(el);
       const ex = getExerciseDef(info.exId, session);
 
-      if (act === 'rep-minus') {
-        info.target.reps = Math.max(1, (Number(info.target.reps) || 1) - 1);
+      if (act === 'rep-minus' || act === 'rep-plus') {
+        const delta = act === 'rep-minus' ? -1 : 1;
+        info.target.reps = Math.max(1, (Number(info.target.reps) || 1) + delta);
         saveData();
-        render();
-      } else if (act === 'rep-plus') {
-        info.target.reps = (Number(info.target.reps) || 0) + 1;
+        const stepper = el.closest('.stepper');
+        const readout = stepper && stepper.querySelector('.rep-readout');
+        if (readout) {
+          readout.textContent = info.target.reps;
+          const item = def.items.find(function (it) { return it.exId === info.exId; });
+          if (item) {
+            readout.classList.toggle('in-range', info.target.reps >= item.min && info.target.reps <= item.max);
+          }
+        }
+      } else if (act === 'w-minus' || act === 'w-plus') {
+        const delta = act === 'w-minus' ? -2.5 : 2.5;
+        info.target.weight = Math.max(0, Math.round(((Number(info.target.weight) || 0) + delta) * 100) / 100);
         saveData();
-        render();
-      } else if (act === 'w-minus') {
-        info.target.weight = Math.max(0, Math.round(((Number(info.target.weight) || 0) - 2.5) * 100) / 100);
-        saveData();
-        render();
-      } else if (act === 'w-plus') {
-        info.target.weight = Math.round(((Number(info.target.weight) || 0) + 2.5) * 100) / 100;
-        saveData();
-        render();
+        const stepper = el.closest('.stepper');
+        const wInp = stepper && stepper.querySelector('.weight-input');
+        if (wInp) {
+          wInp.value = info.target.weight > 0 ? formatWeight(info.target.weight) : '';
+        }
       } else if (act === 'undo') {
         info.target.done = false;
         info.target.pr = false;

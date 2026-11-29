@@ -1,4 +1,5 @@
-const CACHE_NAME = 'workout-app-v1';
+const CACHE_NAME = 'workout-app-v2';
+const MEDIA_CACHE = 'workout-media-v1';
 const APP_SHELL = [
   './',
   './index.html',
@@ -21,9 +22,9 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(
-        keys.filter(function (k) { return k !== CACHE_NAME; }).map(function (k) {
-          return caches.delete(k);
-        })
+        keys
+          .filter(function (k) { return k !== CACHE_NAME && k !== MEDIA_CACHE; })
+          .map(function (k) { return caches.delete(k); })
       );
     })
   );
@@ -34,23 +35,43 @@ self.addEventListener('fetch', function (event) {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    fetch(req)
-      .then(function (res) {
-        if (res && res.status === 200) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(function (cache) {
-            cache.put(req, copy);
+  // Cache-first for static default exercise images
+  if (url.origin === 'https://raw.githubusercontent.com' && url.pathname.indexOf('/yuhonas/free-exercise-db/') === 0) {
+    event.respondWith(
+      caches.open(MEDIA_CACHE).then(function (cache) {
+        return cache.match(req).then(function (cached) {
+          if (cached) return cached;
+          return fetch(req).then(function (res) {
+            if (res && res.status === 200) {
+              cache.put(req, res.clone());
+            }
+            return res;
           });
-        }
-        return res;
-      })
-      .catch(function () {
-        return caches.match(req).then(function (cached) {
-          return cached || caches.match('./index.html');
         });
       })
+    );
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+
+  // Stale-while-revalidate for app shell (instant launch, background update)
+  event.respondWith(
+    caches.open(CACHE_NAME).then(function (cache) {
+      return cache.match(req).then(function (cached) {
+        const networkFetch = fetch(req)
+          .then(function (res) {
+            if (res && res.status === 200) {
+              cache.put(req, res.clone());
+            }
+            return res;
+          })
+          .catch(function () {
+            return cached || caches.match('./index.html');
+          });
+        return cached || networkFetch;
+      });
+    })
   );
 });
