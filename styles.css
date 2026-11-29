@@ -855,14 +855,50 @@ body.in-workout #app {
 }
 
 .cal-day.has-workout {
-  background: var(--accent-soft);
+  background: rgba(47, 111, 78, 0.16);
   color: var(--accent);
   font-weight: 600;
 }
 
+.cal-day.cal-lvl-2 {
+  background: rgba(47, 111, 78, 0.34);
+  color: #163d28;
+}
+
+.cal-day.cal-lvl-3 {
+  background: rgba(47, 111, 78, 0.62);
+  color: #FFFFFF;
+}
+
+.cal-day.cal-lvl-4 {
+  background: var(--accent);
+  color: #FFFFFF;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .cal-day.cal-lvl-2 {
+    background: rgba(63, 143, 102, 0.35);
+    color: #DDF7E8;
+  }
+  :root:not([data-theme="light"]) .cal-day.cal-lvl-3 {
+    background: rgba(63, 143, 102, 0.65);
+    color: #FFFFFF;
+  }
+}
+
+:root[data-theme="dark"] .cal-day.cal-lvl-2 {
+  background: rgba(63, 143, 102, 0.35);
+  color: #DDF7E8;
+}
+
+:root[data-theme="dark"] .cal-day.cal-lvl-3 {
+  background: rgba(63, 143, 102, 0.65);
+  color: #FFFFFF;
+}
+
 .cal-day.is-selected {
-  background: var(--text);
-  color: var(--bg);
+  background: var(--text) !important;
+  color: var(--bg) !important;
   border-color: var(--text);
   font-weight: 700;
 }

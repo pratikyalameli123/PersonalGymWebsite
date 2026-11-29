@@ -471,6 +471,7 @@ const ui = {
   settingsSubScreen: 'settings',
   tabScroll: { home: 0, progress: 0, settings: 0, history: 0 },
   historySearch: '',
+  showAddTodayEx: false,
   addExImages: []
 };
 
@@ -1337,7 +1338,9 @@ function renderLineChartSvg(points, opts) {
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const strokeColor = (opts && opts.color) || 'var(--text)';
+  const goalVal = opts && typeof opts.goalValue === 'number' && isFinite(opts.goalValue) && opts.goalValue > 0 ? opts.goalValue : null;
   const vals = points.map(function (p) { return p.value; });
+  if (goalVal !== null) vals.push(goalVal);
   let minV = Math.min.apply(null, vals);
   let maxV = Math.max.apply(null, vals);
   if (minV === maxV) {
@@ -1355,6 +1358,7 @@ function renderLineChartSvg(points, opts) {
     return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, label: p.label, value: p.value };
   });
 
+  const goalY = goalVal !== null ? Math.round((padT + plotH - ((goalVal - minV) / (maxV - minV)) * plotH) * 10) / 10 : null;
   const poly = coords.map(function (c) { return c.x + ',' + c.y; }).join(' ');
   const midY = Math.round((padT + plotH / 2) * 10) / 10;
   const firstLabel = coords[0].label;
@@ -1365,6 +1369,10 @@ function renderLineChartSvg(points, opts) {
       '<line x1="' + padL + '" y1="' + padT + '" x2="' + (w - padR) + '" y2="' + padT + '" stroke="var(--border)" stroke-width="1"/>' +
       '<line x1="' + padL + '" y1="' + midY + '" x2="' + (w - padR) + '" y2="' + midY + '" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"/>' +
       '<line x1="' + padL + '" y1="' + (padT + plotH) + '" x2="' + (w - padR) + '" y2="' + (padT + plotH) + '" stroke="var(--border)" stroke-width="1"/>' +
+      (goalY !== null
+        ? '<line x1="' + padL + '" y1="' + goalY + '" x2="' + (w - padR) + '" y2="' + goalY + '" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.7"/>' +
+          '<text x="' + (w - padR) + '" y="' + (goalY - 4) + '" text-anchor="end" fill="var(--accent)" font-size="9">Goal ' + formatWeight(goalVal) + '</text>'
+        : '') +
       '<text x="' + (padL - 6) + '" y="' + (padT + 4) + '" text-anchor="end" fill="var(--muted)" font-size="10">' + formatWeight(Math.round(maxV * 10) / 10) + '</text>' +
       '<text x="' + (padL - 6) + '" y="' + (padT + plotH + 3) + '" text-anchor="end" fill="var(--muted)" font-size="10">' + formatWeight(Math.round(minV * 10) / 10) + '</text>' +
       (coords.length > 1 ? '<polyline fill="none" stroke="' + strokeColor + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '"/>' : '') +
@@ -1770,6 +1778,7 @@ function buildExerciseProgress(exId) {
     .reverse();
 
   const weightPoints = [];
+  const e1rmPoints = [];
   const volPoints = [];
   let bestSet = null;
   let best1RM = 0;
@@ -1792,6 +1801,7 @@ function buildExerciseProgress(exId) {
     let topSet = flat[0];
     let sessVol = 0;
     let sessReps = 0;
+    let sessBest1RM = 0;
     flat.forEach(function (st) {
       sessReps += st.reps;
       sessVol += st.reps * st.weight;
@@ -1802,12 +1812,14 @@ function buildExerciseProgress(exId) {
         if (st.weight > topSet.weight || (st.weight === topSet.weight && st.reps > topSet.reps)) topSet = st;
         if (!bestSet || st.weight > bestSet.weight || (st.weight === bestSet.weight && st.reps > bestSet.reps)) bestSet = st;
         const e1rm = calcEpley1RM(st.weight, st.reps);
+        if (e1rm > sessBest1RM) sessBest1RM = e1rm;
         if (e1rm > best1RM) best1RM = e1rm;
       }
     });
 
     const lbl = formatShortDate(s.date);
     weightPoints.push({ label: lbl, value: topSet.weight });
+    if (!assisted && sessBest1RM > 0) e1rmPoints.push({ label: lbl, value: sessBest1RM });
     volPoints.push({ label: lbl, value: assisted ? sessReps : Math.round(sessVol) });
   });
 
@@ -1817,8 +1829,24 @@ function buildExerciseProgress(exId) {
     bestSet: bestSet,
     best1RM: best1RM,
     weightPoints: weightPoints,
+    e1rmPoints: e1rmPoints,
     volPoints: volPoints
   };
+}
+
+function getAllTimeStats() {
+  let totalWorkouts = 0;
+  let totalVolume = 0;
+  getAllSessions().forEach(function (entry) {
+    const s = entry.session;
+    if (!s.finished) return;
+    const st = getSessionStats(s);
+    if (st.loggedSets > 0) {
+      totalWorkouts += 1;
+      totalVolume += st.volume;
+    }
+  });
+  return { totalWorkouts: totalWorkouts, totalVolume: Math.round(totalVolume) };
 }
 
 function getLast12WeeksVolumeBars() {
@@ -1886,12 +1914,44 @@ function renderProgressHtml() {
           '<div class="label">' + escapeHtml(topChartTitle) + '</div>' +
           renderLineChartSvg(data.weightPoints, { height: 135, color: 'var(--text)', ariaLabel: topChartTitle }) +
         '</div>' +
+        (!data.assisted && data.e1rmPoints.length
+          ? '<div class="card stack-sm">' +
+              '<div class="label">Est. 1RM over time (kg)</div>' +
+              renderLineChartSvg(data.e1rmPoints, { height: 125, color: 'var(--accent)', ariaLabel: 'Estimated 1RM over time' }) +
+            '</div>'
+          : '') +
         '<div class="card stack-sm">' +
           '<div class="label">' + escapeHtml(volChartTitle) + '</div>' +
           renderBarChartSvg(data.volPoints, { height: 100, ariaLabel: volChartTitle }) +
         '</div>' +
       '</div>';
   }
+
+  const allTime = getAllTimeStats();
+  const prRowsHtml = loggedIds.map(function (id) {
+    const pData = buildExerciseProgress(id);
+    if (!pData.bestSet) return '';
+    return (
+      '<div class="between" style="font-size:14px;padding:4px 0;border-bottom:1px solid var(--border);">' +
+        '<span>' + escapeHtml(pData.ex.name) + '</span>' +
+        '<span class="tabular" style="font-weight:600;color:var(--accent);">' + formatWeight(pData.bestSet.weight) + ' kg &times; ' + pData.bestSet.reps + '</span>' +
+      '</div>'
+    );
+  }).join('');
+
+  const summaryHtml =
+    '<div class="stack-sm">' +
+      '<div class="stat-grid">' +
+        '<div class="stat-box"><div class="label">Total workouts</div><div class="stat-num tabular">' + allTime.totalWorkouts + '</div></div>' +
+        '<div class="stat-box"><div class="label">Lifetime volume (kg)</div><div class="stat-num tabular">' + formatWeight(allTime.totalVolume) + '</div></div>' +
+      '</div>' +
+      (prRowsHtml
+        ? '<div class="card stack-sm">' +
+            '<div class="between"><div class="h2">PR board</div><span class="label">' + loggedIds.length + ' exercises</span></div>' +
+            '<div>' + prRowsHtml + '</div>' +
+          '</div>'
+        : '') +
+    '</div>';
 
   const weekBars = getLast12WeeksVolumeBars();
   const weekVolHtml =
@@ -1907,6 +1967,10 @@ function renderProgressHtml() {
   const bwSorted = (db.bodyweight || []).slice().sort(function (a, b) { return a.date.localeCompare(b.date); });
   const todayEntry = bwSorted.find(function (x) { return x.date === todayStr; });
   const lastEntry = bwSorted.length ? bwSorted[bwSorted.length - 1] : null;
+  const prevEntry = bwSorted.length >= 2 ? bwSorted[bwSorted.length - 2] : null;
+  const bwDelta = (lastEntry && prevEntry) ? Math.round((Number(lastEntry.weight) - Number(prevEntry.weight)) * 10) / 10 : null;
+  const bwDeltaStr = bwDelta !== null ? ((bwDelta > 0 ? '+' : '') + formatWeight(bwDelta) + ' kg') : '';
+  const bwGoal = (db.settings && typeof db.settings.bodyweightGoal === 'number' && db.settings.bodyweightGoal > 0) ? db.settings.bodyweightGoal : null;
   const bwPoints = bwSorted.slice(-12).map(function (x) {
     return { label: formatShortDate(x.date), value: Number(x.weight) };
   });
@@ -1915,21 +1979,29 @@ function renderProgressHtml() {
     '<div class="card stack-sm">' +
       '<div class="between">' +
         '<div class="h2">Bodyweight</div>' +
-        (lastEntry ? '<div class="label tabular">Latest: ' + formatWeight(lastEntry.weight) + ' kg</div>' : '<div class="label">kg</div>') +
+        '<div class="row" style="gap:8px;">' +
+          (bwDeltaStr ? '<span class="pr-tag tabular">' + escapeHtml(bwDeltaStr) + '</span>' : '') +
+          (lastEntry ? '<div class="label tabular">Latest: ' + formatWeight(lastEntry.weight) + ' kg</div>' : '<div class="label">kg</div>') +
+        '</div>' +
       '</div>' +
       '<div class="row">' +
         '<input type="number" inputmode="decimal" step="any" min="20" max="300" id="bw-input" class="note-input tabular" placeholder="' + (lastEntry ? formatWeight(lastEntry.weight) + ' kg' : 'Today in kg') + '" value="' + (todayEntry ? formatWeight(todayEntry.weight) : '') + '" aria-label="Today bodyweight in kg">' +
         '<button type="button" class="btn btn-primary btn-sm" style="width:auto;padding:0 18px;" id="bw-save-btn" aria-label="Save bodyweight">Save</button>' +
       '</div>' +
+      '<div class="row">' +
+        '<input type="number" inputmode="decimal" step="any" min="20" max="300" id="bw-goal-input" class="note-input tabular" placeholder="Goal weight in kg (optional)" value="' + (bwGoal ? formatWeight(bwGoal) : '') + '" aria-label="Bodyweight goal in kg">' +
+        '<button type="button" class="btn btn-secondary btn-sm" style="width:auto;padding:0 16px;" id="bw-goal-save-btn" aria-label="Save bodyweight goal">Set goal</button>' +
+      '</div>' +
       (bwPoints.length
         ? '<div class="label" style="margin-top:4px;">Last ' + bwPoints.length + ' entries (kg)</div>' +
-          renderLineChartSvg(bwPoints, { height: 110, color: 'var(--accent)', ariaLabel: 'Bodyweight trend' })
+          renderLineChartSvg(bwPoints, { height: 115, color: 'var(--accent)', goalValue: bwGoal, ariaLabel: 'Bodyweight trend' })
         : '<div class="label">No bodyweight entries yet.</div>') +
     '</div>';
 
   return (
     '<div class="stack">' +
       '<h1 class="h1">Progress</h1>' +
+      summaryHtml +
       exSectionHtml +
       weekVolHtml +
       bwHtml +
@@ -1961,6 +2033,16 @@ function bindProgressEvents() {
         db.bodyweight.push({ date: today, weight: rounded });
       }
       db.bodyweight.sort(function (a, b) { return a.date.localeCompare(b.date); });
+      saveData();
+      render();
+    };
+  }
+  const bwGoalBtn = document.getElementById('bw-goal-save-btn');
+  if (bwGoalBtn) {
+    bwGoalBtn.onclick = function () {
+      const inp = document.getElementById('bw-goal-input');
+      const val = parseFloat(inp.value);
+      db.settings.bodyweightGoal = (!isNaN(val) && val > 0) ? Math.round(val * 10) / 10 : null;
       saveData();
       render();
     };
@@ -2114,6 +2196,56 @@ function renderWorkoutHtml() {
     );
   }).join('');
 
+  const allPlanExIds = Object.keys((db.plan && db.plan.exercises) || {});
+  const todayPickOpts = allPlanExIds.map(function (id) {
+    return '<option value="' + escapeHtml(id) + '">' + escapeHtml(getExerciseDef(id, null).name) + '</option>';
+  }).join('') + '<option value="__custom__">Custom exercise...</option>';
+
+  const addTodayHtml = ui.showAddTodayEx
+    ? '<div class="card stack-sm" style="margin-top:12px;">' +
+        '<div class="between">' +
+          '<div class="h2" style="font-size:16px;">Add exercise (today only)</div>' +
+          '<button type="button" class="btn btn-ghost btn-sm" style="min-height:36px;padding:0 8px;" id="cancel-today-ex-btn">Cancel</button>' +
+        '</div>' +
+        '<select id="today-ex-select" class="select-input" aria-label="Choose exercise">' + todayPickOpts + '</select>' +
+        '<input type="text" id="today-ex-custom" class="note-input hidden" placeholder="Custom exercise name" aria-label="Custom exercise name">' +
+        '<div class="plan-grid">' +
+          '<div class="field-stack"><label class="label" for="today-ex-sets">Sets</label><input type="number" inputmode="numeric" id="today-ex-sets" class="note-input tabular" value="2"></div>' +
+          '<div class="field-stack"><label class="label" for="today-ex-min">Min reps</label><input type="number" inputmode="numeric" id="today-ex-min" class="note-input tabular" value="8"></div>' +
+          '<div class="field-stack"><label class="label" for="today-ex-max">Max reps</label><input type="number" inputmode="numeric" id="today-ex-max" class="note-input tabular" value="12"></div>' +
+        '</div>' +
+        '<button type="button" class="btn btn-accent btn-sm" id="confirm-today-ex-btn">Add to today\'s workout</button>' +
+      '</div>'
+    : '<button type="button" class="btn btn-secondary btn-sm" style="width:100%;margin-top:4px;" id="open-today-ex-btn">+ Add exercise for today</button>';
+
+  const c = session.cardio;
+  const cardioPresets = ['Incline Walk', 'Treadmill Run', 'Cycling', 'Stairmaster', 'Rowing', 'Jump Rope'];
+  const cardioHtml = c
+    ? '<div class="card stack-sm" style="margin-top:12px;' + (c.done ? 'border-color:var(--accent);' : '') + '">' +
+        '<div class="between">' +
+          '<div class="h2" style="font-size:16px;">Cardio (today)</div>' +
+          '<div class="row" style="gap:6px;">' +
+            '<button type="button" class="btn ' + (c.done ? 'btn-secondary' : 'btn-accent') + ' btn-sm" style="min-height:36px;padding:0 12px;" id="cardio-done-btn">' + (c.done ? 'Undo' : 'Done') + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" style="min-height:36px;min-width:36px;padding:0 8px;color:var(--danger);" id="cardio-remove-btn" aria-label="Remove cardio">&times;</button>' +
+          '</div>' +
+        '</div>' +
+        '<select id="cardio-type-select" class="select-input" aria-label="Cardio type"' + (c.done ? ' disabled' : '') + '>' +
+          cardioPresets.map(function (p) {
+            return '<option value="' + escapeHtml(p) + '"' + (c.type === p ? ' selected' : '') + '>' + escapeHtml(p) + '</option>';
+          }).join('') +
+        '</select>' +
+        '<div class="between">' +
+          '<span class="label">Duration</span>' +
+          '<div class="row">' +
+            '<button type="button" class="step-btn" id="cardio-min-minus"' + (c.done ? ' disabled' : '') + '>-5</button>' +
+            '<span id="cardio-min-val" class="tabular" style="min-width:56px;text-align:center;font-weight:600;">' + (c.minutes || 15) + ' min</span>' +
+            '<button type="button" class="step-btn" id="cardio-min-plus"' + (c.done ? ' disabled' : '') + '>+5</button>' +
+          '</div>' +
+        '</div>' +
+        '<input type="text" id="cardio-note-input" class="note-input" placeholder="Speed, incline, distance (optional)" value="' + escapeHtml(c.note || '') + '"' + (c.done ? ' disabled' : '') + '>' +
+      '</div>'
+    : '<button type="button" class="btn btn-secondary btn-sm" style="width:100%;margin-top:8px;" id="add-cardio-btn">+ Add cardio for today</button>';
+
   return (
     '<header class="workout-header">' +
       '<div class="between">' +
@@ -2142,7 +2274,9 @@ function renderWorkoutHtml() {
       '<button type="button" class="btn btn-ghost btn-sm" id="reset-workout-btn" aria-label="Reset workout">Reset workout</button>' +
     '</div>' +
     '<div>' + cardsHtml + '</div>' +
-    '<div class="card stack-sm" style="margin-top:16px;">' +
+    addTodayHtml +
+    cardioHtml +
+    '<div class="card stack-sm" style="margin-top:12px;">' +
       '<label class="label" for="workout-session-note">Workout note (optional)</label>' +
       '<textarea id="workout-session-note" class="note-input" rows="2" placeholder="Overall note for this workout...">' + escapeHtml(session.sessionNote || '') + '</textarea>' +
     '</div>' +
@@ -2275,6 +2409,134 @@ function bindWorkoutEvents() {
   if (sessionNoteInp) {
     sessionNoteInp.addEventListener('input', function () {
       session.sessionNote = sessionNoteInp.value;
+      saveDataDebounced();
+    });
+  }
+
+  /* Today-only exercise events */
+  const openTodayBtn = document.getElementById('open-today-ex-btn');
+  if (openTodayBtn) {
+    openTodayBtn.onclick = function () {
+      ui.showAddTodayEx = true;
+      render();
+    };
+  }
+  const cancelTodayBtn = document.getElementById('cancel-today-ex-btn');
+  if (cancelTodayBtn) {
+    cancelTodayBtn.onclick = function () {
+      ui.showAddTodayEx = false;
+      render();
+    };
+  }
+  const todaySelect = document.getElementById('today-ex-select');
+  const todayCustom = document.getElementById('today-ex-custom');
+  if (todaySelect && todayCustom) {
+    todaySelect.onchange = function () {
+      todayCustom.classList.toggle('hidden', todaySelect.value !== '__custom__');
+    };
+  }
+  const confirmTodayBtn = document.getElementById('confirm-today-ex-btn');
+  if (confirmTodayBtn && todaySelect) {
+    confirmTodayBtn.onclick = function () {
+      const choice = todaySelect.value;
+      const sets = Math.max(1, Math.min(10, parseInt(document.getElementById('today-ex-sets').value, 10) || 2));
+      const min = Math.max(1, Math.min(50, parseInt(document.getElementById('today-ex-min').value, 10) || 8));
+      const max = Math.max(min, Math.min(50, parseInt(document.getElementById('today-ex-max').value, 10) || 12));
+      let exId = choice;
+      let exDef;
+      if (choice === '__custom__') {
+        const customName = (todayCustom ? todayCustom.value.trim() : '') || '';
+        if (!customName) return;
+        exId = 'today_' + Date.now();
+        exDef = { id: exId, name: customName, restType: 'isolation', unit: 'kg', cue: '' };
+      } else {
+        exDef = JSON.parse(JSON.stringify(getExerciseDef(exId, null)));
+        delete exDef.images;
+        if (session.planSnapshot.items.some(function (it) { return it.exId === exId; })) {
+          exId = exId + '_extra_' + Date.now();
+          exDef.id = exId;
+        }
+      }
+      session.planSnapshot.exercises[exId] = exDef;
+      session.planSnapshot.items.push({ exId: exId, sets: sets, min: min, max: max, restSeconds: null });
+
+      const prev = getLastExerciseHistory(exDef.id, session.id);
+      const arr = [];
+      for (let i = 0; i < sets; i++) {
+        if (exDef.superset) {
+          const pSet = prev && (prev.sets[i] || prev.sets[0]);
+          arr.push({
+            a: { reps: min, weight: pSet && pSet.a ? Number(pSet.a.weight) || 0 : 0, done: false, pr: false },
+            b: { reps: min, weight: pSet && pSet.b ? Number(pSet.b.weight) || 0 : 0, done: false, pr: false },
+            done: false
+          });
+        } else {
+          const pSet = prev && (prev.sets[i] || prev.sets[0]);
+          arr.push({ reps: min, weight: pSet ? Number(pSet.weight) || 0 : 0, done: false, pr: false });
+        }
+      }
+      session.sets[exId] = arr;
+      ui.showAddTodayEx = false;
+      ui.openExIndex = session.planSnapshot.items.length - 1;
+      saveData();
+      render();
+    };
+  }
+
+  /* Adjustable cardio events */
+  const addCardioBtn = document.getElementById('add-cardio-btn');
+  if (addCardioBtn) {
+    addCardioBtn.onclick = function () {
+      session.cardio = { type: 'Incline Walk', minutes: 15, note: '', done: false };
+      saveData();
+      render();
+    };
+  }
+  const cardioRemoveBtn = document.getElementById('cardio-remove-btn');
+  if (cardioRemoveBtn) {
+    cardioRemoveBtn.onclick = function () {
+      session.cardio = null;
+      saveData();
+      render();
+    };
+  }
+  const cardioDoneBtn = document.getElementById('cardio-done-btn');
+  if (cardioDoneBtn && session.cardio) {
+    cardioDoneBtn.onclick = function () {
+      session.cardio.done = !session.cardio.done;
+      if (session.cardio.done) vibrate(15);
+      saveData();
+      render();
+    };
+  }
+  const cardioSelect = document.getElementById('cardio-type-select');
+  if (cardioSelect && session.cardio) {
+    cardioSelect.onchange = function () {
+      session.cardio.type = cardioSelect.value;
+      saveData();
+    };
+  }
+  const cardioMinus = document.getElementById('cardio-min-minus');
+  const cardioPlus = document.getElementById('cardio-min-plus');
+  const cardioMinVal = document.getElementById('cardio-min-val');
+  if (cardioMinus && session.cardio) {
+    cardioMinus.onclick = function () {
+      session.cardio.minutes = Math.max(5, (session.cardio.minutes || 15) - 5);
+      if (cardioMinVal) cardioMinVal.textContent = session.cardio.minutes + ' min';
+      saveData();
+    };
+  }
+  if (cardioPlus && session.cardio) {
+    cardioPlus.onclick = function () {
+      session.cardio.minutes = Math.min(180, (session.cardio.minutes || 15) + 5);
+      if (cardioMinVal) cardioMinVal.textContent = session.cardio.minutes + ' min';
+      saveData();
+    };
+  }
+  const cardioNote = document.getElementById('cardio-note-input');
+  if (cardioNote && session.cardio) {
+    cardioNote.addEventListener('input', function () {
+      session.cardio.note = cardioNote.value;
       saveDataDebounced();
     });
   }
@@ -2637,6 +2899,7 @@ function renderSessionDetailHtml(weekKey, s) {
           '<button type="button" class="btn btn-ghost btn-sm" style="min-height:36px;padding:0 6px;color:var(--danger);" data-delete-session-wk="' + escapeHtml(weekKey) + '" data-delete-session-id="' + escapeHtml(s.id) + '" aria-label="Delete session">Delete</button>' +
         '</div>' +
       '</div>' +
+      (s.cardio && s.cardio.done ? '<div class="label" style="color:var(--accent);font-weight:500;">Cardio: ' + escapeHtml(s.cardio.type) + ' · ' + (s.cardio.minutes || 15) + ' min' + (s.cardio.note ? ' (' + escapeHtml(s.cardio.note) + ')' : '') + '</div>' : '') +
       (s.sessionNote ? '<div style="font-size:14px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;"><span class="label" style="font-weight:600;">Workout note:</span> ' + escapeHtml(s.sessionNote) + '</div>' : '') +
       exRows +
     '</div>'
@@ -2661,11 +2924,20 @@ function renderHistoryCalendarHtml(sessionsByDate) {
   }
   for (let day = 1; day <= daysInMonth; day++) {
     const dateStr = year + '-' + String(month + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
-    const hasWorkout = !!(sessionsByDate[dateStr] && sessionsByDate[dateStr].length);
+    const dayEntries = sessionsByDate[dateStr] || [];
+    const hasWorkout = dayEntries.length > 0;
+    let lvlClass = '';
+    if (hasWorkout) {
+      let daySets = 0;
+      dayEntries.forEach(function (e) { daySets += getSessionStats(e.session).loggedSets; });
+      if (dayEntries.length > 1 || daySets >= 19) lvlClass = ' cal-lvl-4';
+      else if (daySets >= 13) lvlClass = ' cal-lvl-3';
+      else if (daySets >= 7) lvlClass = ' cal-lvl-2';
+    }
     const isToday = dateStr === todayStr;
     const isSelected = dateStr === ui.selectedHistoryDate;
     const cls = 'cal-day tabular' +
-      (hasWorkout ? ' has-workout' : '') +
+      (hasWorkout ? ' has-workout' + lvlClass : '') +
       (isToday ? ' is-today' : '') +
       (isSelected ? ' is-selected' : '');
     cells.push(
