@@ -685,10 +685,16 @@ function getSessionByRef(ref) {
   return db.weeks[ref.weekKey].sessions.find(function (s) { return s.id === ref.sessionId; }) || null;
 }
 
+function hasLoggedWork(s) {
+  if (!s) return false;
+  if (s.cardio && s.cardio.done) return true;
+  return getSessionStats(s).loggedSets > 0;
+}
+
 function getNextWorkoutId() {
   const workouts = getPlanWorkouts();
   if (!workouts.length) return 1;
-  const all = getAllSessions().filter(function (x) { return x.session.finished; });
+  const all = getAllSessions().filter(function (x) { return x.session.finished && x.session.workout > 0; });
   if (!all.length) return workouts[0].id;
   const idx = workouts.findIndex(function (w) { return w.id === all[0].session.workout; });
   if (idx === -1) return workouts[0].id;
@@ -745,7 +751,7 @@ function isWeekCompleteAll4(weekKey) {
   if (!wk || !Array.isArray(wk.sessions)) return false;
   const doneIds = {};
   wk.sessions.forEach(function (s) {
-    if (s.finished && getSessionStats(s).loggedSets > 0) {
+    if (s.finished && s.workout > 0 && getSessionStats(s).loggedSets > 0) {
       doneIds[s.workout] = true;
     }
   });
@@ -1015,9 +1021,31 @@ function getSessionStats(session) {
 
 function createSession(workoutId) {
   const now = new Date();
-  const weekKey = getISOWeekInfo(now).key;
-  const def = getPlanWorkoutDef(workoutId);
+  const weekInfo = getISOWeekInfo(now);
+  const weekKey = weekInfo.key;
   const sessionId = 's_' + Date.now();
+  if (workoutId === 0) {
+    const cardioSession = {
+      id: sessionId,
+      workout: 0,
+      date: toLocalDateStr(now),
+      startedAt: Date.now(),
+      activeSeconds: 0,
+      pausedAt: null,
+      finished: false,
+      sets: {},
+      notes: {},
+      skipped: [],
+      cardio: { type: 'Incline Walk', minutes: 20, note: '', done: false },
+      sessionNote: '',
+      planSnapshot: { workoutName: 'Cardio', items: [], exercises: {} }
+    };
+    if (!db.weeks[weekKey]) db.weeks[weekKey] = { sessions: [] };
+    db.weeks[weekKey].sessions.push(cardioSession);
+    saveData();
+    return { weekKey: weekKey, sessionId: sessionId };
+  }
+  const def = getPlanWorkoutDef(workoutId);
   const sets = {};
   const notes = {};
   const snapshotExercises = {};
@@ -1596,7 +1624,7 @@ function renderHomeHtml() {
   const completedIds = {};
   const completedDays = {};
   finishedThisWeek.forEach(function (s) {
-    completedIds[s.workout] = true;
+    if (s.workout > 0) completedIds[s.workout] = true;
     const d = parseLocalDate(s.date);
     const idx = (d.getDay() + 6) % 7;
     completedDays[idx] = true;
@@ -1608,7 +1636,9 @@ function renderHomeHtml() {
   const nextId = active ? active.session.workout : getNextWorkoutId();
   const nextDef = active ? getSessionWorkoutMeta(active.session) : getPlanWorkoutDef(nextId);
   const primaryLabel = active ? 'Resume ' + nextDef.name : 'Start ' + nextDef.name;
-  const primarySub = nextDef.items.length + ' exercises · ' + getTargetMinutes() + ' min';
+  const primarySub = nextDef.id === 0
+    ? 'Cardio session'
+    : (nextDef.items.length + ' exercises · ' + getTargetMinutes() + ' min');
 
   const listHtml = workouts.map(function (w, idx) {
     const isDone = !!completedIds[w.id];
@@ -1665,6 +1695,7 @@ function renderHomeHtml() {
       '</button>' +
       tomorrowHtml +
       '<div class="workout-list home-anim home-anim-d2">' + listHtml + '</div>' +
+      '<button type="button" class="btn btn-secondary btn-sm home-anim home-anim-d2" style="width:100%;" id="home-cardio-btn" aria-label="Start cardio session">+ Cardio-only session</button>' +
       '<div class="dot-strip home-anim home-anim-d3" aria-label="Days trained this week">' + dotsHtml + '</div>' +
       '<div class="stack-sm home-anim home-anim-d3" style="gap:6px;align-items:center;text-align:center;">' +
         '<span class="home-count-pill tabular">' + doneCount + ' / ' + totalPlans + ' done this week</span>' +
@@ -1686,7 +1717,7 @@ function openWorkout(workoutId) {
   }
   if (active && active.session.workout !== workoutId) {
     const curName = getSessionWorkoutMeta(active.session).name;
-    const newName = getPlanWorkoutDef(workoutId).name;
+    const newName = workoutId === 0 ? 'Cardio' : getPlanWorkoutDef(workoutId).name;
     showConfirm(
       'Switch workout?',
       'You have an unfinished ' + curName + ' session. Discard it and start ' + newName + '?',
@@ -1732,6 +1763,10 @@ function bindHomeEvents() {
   document.querySelectorAll('[data-start-workout]').forEach(function (btn) {
     btn.onclick = function () { openWorkout(Number(btn.dataset.startWorkout)); };
   });
+  const cardioHomeBtn = document.getElementById('home-cardio-btn');
+  if (cardioHomeBtn) {
+    cardioHomeBtn.onclick = function () { openWorkout(0); };
+  }
   const clearTp = document.getElementById('clear-tomorrow-btn');
   if (clearTp) {
     clearTp.onclick = function () {
@@ -1841,7 +1876,7 @@ function getAllTimeStats() {
     const s = entry.session;
     if (!s.finished) return;
     const st = getSessionStats(s);
-    if (st.loggedSets > 0) {
+    if (hasLoggedWork(s)) {
       totalWorkouts += 1;
       totalVolume += st.volume;
     }
@@ -2682,10 +2717,11 @@ function bindWorkoutEvents() {
 
   document.getElementById('finish-workout-btn').onclick = function () {
     const stats = getSessionStats(session);
-    if (stats.loggedSets === 0) {
+    const hasCardio = !!(session.cardio && session.cardio.done);
+    if (stats.loggedSets === 0 && !hasCardio) {
       showConfirm(
         'No sets logged',
-        'Log at least one set before finishing, or discard this session.',
+        'Log at least one set or complete cardio before finishing, or discard this session.',
         'Discard session',
         function () {
           deleteSession(ui.activeSessionRef.weekKey, session.id);
@@ -2726,6 +2762,7 @@ function bindWorkoutEvents() {
       reps: stats.totalReps,
       volume: stats.volume,
       volumeDeltaText: volumeDeltaText,
+      cardio: hasCardio ? session.cardio : null,
       prs: getSessionPRs(session),
       savedLabel: 'Saved to Week ' + b.week + ', ' + MONTHS_LONG[b.thu.getMonth()] + ' ' + b.thu.getFullYear() + '.'
     };
@@ -2779,6 +2816,13 @@ function renderFinishHtml() {
         '<div class="stat-box"><div class="label">Volume (kg)</div><div class="stat-num tabular">' + formatWeight(f.volume) + '</div></div>' +
       '</div>' +
       prsHtml +
+      (f.cardio
+        ? '<div class="card stack-sm">' +
+            '<div class="label" style="color:var(--accent);font-weight:600;">Cardio logged</div>' +
+            '<div style="font-size:15px;font-weight:600;">' + escapeHtml(f.cardio.type) + ' · ' + (f.cardio.minutes || 15) + ' min</div>' +
+            (f.cardio.note ? '<div class="label">' + escapeHtml(f.cardio.note) + '</div>' : '') +
+          '</div>'
+        : '') +
       '<div class="card stack-sm">' +
         '<label class="label" for="finish-session-note">Session note (optional)</label>' +
         '<input type="text" id="finish-session-note" class="note-input" placeholder="How did this session feel?" value="' + escapeHtml(curNote) + '">' +
@@ -2844,7 +2888,7 @@ function getSessionsByDateMap() {
   const map = {};
   getAllSessions().forEach(function (entry) {
     const s = entry.session;
-    if (!s.finished || getSessionStats(s).loggedSets === 0) return;
+    if (!s.finished || !hasLoggedWork(s)) return;
     if (!s.date) return;
     if (!map[s.date]) map[s.date] = [];
     map[s.date].push(entry);
@@ -2928,11 +2972,16 @@ function renderHistoryCalendarHtml(sessionsByDate) {
     const hasWorkout = dayEntries.length > 0;
     let lvlClass = '';
     if (hasWorkout) {
-      let daySets = 0;
-      dayEntries.forEach(function (e) { daySets += getSessionStats(e.session).loggedSets; });
-      if (dayEntries.length > 1 || daySets >= 19) lvlClass = ' cal-lvl-4';
-      else if (daySets >= 13) lvlClass = ' cal-lvl-3';
-      else if (daySets >= 7) lvlClass = ' cal-lvl-2';
+      let dayScore = 0;
+      dayEntries.forEach(function (e) {
+        dayScore += getSessionStats(e.session).loggedSets;
+        if (e.session.cardio && e.session.cardio.done) {
+          dayScore += Math.max(2, Math.round((e.session.cardio.minutes || 15) / 5));
+        }
+      });
+      if (dayEntries.length > 1 || dayScore >= 17) lvlClass = ' cal-lvl-4';
+      else if (dayScore >= 11) lvlClass = ' cal-lvl-3';
+      else if (dayScore >= 6) lvlClass = ' cal-lvl-2';
     }
     const isToday = dateStr === todayStr;
     const isSelected = dateStr === ui.selectedHistoryDate;
@@ -2960,6 +3009,15 @@ function renderHistoryCalendarHtml(sessionsByDate) {
       '</div>' +
       '<div class="cal-weekdays">' + weekdays + '</div>' +
       '<div class="cal-grid">' + cells.join('') + '</div>' +
+      '<div class="cal-legend" aria-label="Activity intensity legend">' +
+        '<span>Less</span>' +
+        '<span class="cal-legend-box"></span>' +
+        '<span class="cal-legend-box lvl-1"></span>' +
+        '<span class="cal-legend-box lvl-2"></span>' +
+        '<span class="cal-legend-box lvl-3"></span>' +
+        '<span class="cal-legend-box lvl-4"></span>' +
+        '<span>More</span>' +
+      '</div>' +
     '</div>'
   );
 }
@@ -2999,6 +3057,10 @@ function sessionMatchesQuery(s, q) {
   const def = getSessionWorkoutMeta(s);
   if ((def.name || '').toLowerCase().indexOf(q) !== -1) return true;
   if ((s.sessionNote || '').toLowerCase().indexOf(q) !== -1) return true;
+  if (s.cardio && s.cardio.done) {
+    if ((s.cardio.type || '').toLowerCase().indexOf(q) !== -1) return true;
+    if ((s.cardio.note || '').toLowerCase().indexOf(q) !== -1) return true;
+  }
   return def.items.some(function (item) {
     const ex = getExerciseDef(item.exId, s);
     if ((ex.name || '').toLowerCase().indexOf(q) !== -1) return true;
@@ -3012,7 +3074,7 @@ function renderHistoryResultsHtml() {
   if (q) {
     const matches = getAllSessions().filter(function (entry) {
       const s = entry.session;
-      return s.finished && getSessionStats(s).loggedSets > 0 && sessionMatchesQuery(s, q);
+      return s.finished && hasLoggedWork(s) && sessionMatchesQuery(s, q);
     });
     if (!matches.length) {
       return '<div class="card"><div class="label" style="font-size:15px;">No matching workouts or exercises found.</div></div>';
@@ -3034,7 +3096,7 @@ function renderHistoryResultsHtml() {
   const monthsMap = {};
   Object.keys(db.weeks).forEach(function (wk) {
     const sessions = (db.weeks[wk].sessions || []).filter(function (s) {
-      return s.finished && getSessionStats(s).loggedSets > 0;
+      return s.finished && hasLoggedWork(s);
     });
     if (!sessions.length) return;
     const mKey = getMonthKeyFromWeek(wk);

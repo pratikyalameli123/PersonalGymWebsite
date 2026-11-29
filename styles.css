@@ -915,6 +915,29 @@ body.in-workout #app {
   min-height: 44px;
 }
 
+.cal-legend {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  padding-top: 2px;
+}
+
+.cal-legend-box {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.cal-legend-box.lvl-1 { background: rgba(47, 111, 78, 0.16); border-color: transparent; }
+.cal-legend-box.lvl-2 { background: rgba(47, 111, 78, 0.34); border-color: transparent; }
+.cal-legend-box.lvl-3 { background: rgba(47, 111, 78, 0.62); border-color: transparent; }
+.cal-legend-box.lvl-4 { background: var(--accent); border-color: transparent; }
+
 /* History */
 .month-block {
   display: flex;
