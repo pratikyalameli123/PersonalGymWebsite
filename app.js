@@ -1732,16 +1732,29 @@ function renderHomeHtml() {
 
   const completedIds = {};
   const completedDays = {};
+  let cardioDoneToday = false;
+  const todayLocal = toLocalDateStr(now);
+  const workouts = getPlanWorkouts();
+
   finishedThisWeek.forEach(function (s) {
-    if (s.workout > 0) completedIds[s.workout] = true;
+    if (s.workout === 0 && s.date === todayLocal) cardioDoneToday = true;
+    if (s.workout > 0) {
+      completedIds[s.workout] = s.date;
+    }
+    const snapName = s.planSnapshot && s.planSnapshot.workoutName ? s.planSnapshot.workoutName.trim().toLowerCase() : '';
+    if (snapName) {
+      const matched = workouts.find(function (w) { return w.name.trim().toLowerCase() === snapName; });
+      if (matched && !completedIds[matched.id]) {
+        completedIds[matched.id] = s.date;
+      }
+    }
     const d = parseLocalDate(s.date);
     const idx = (d.getDay() + 6) % 7;
     completedDays[idx] = true;
   });
 
-  const workouts = getPlanWorkouts();
   const totalPlans = Math.max(1, workouts.length);
-  const doneCount = Object.keys(completedIds).length;
+  const doneCount = workouts.filter(function (w) { return !!completedIds[w.id]; }).length;
   const nextId = active ? active.session.workout : getNextWorkoutId();
   const nextDef = active ? getSessionWorkoutMeta(active.session) : getPlanWorkoutDef(nextId);
   const primaryLabel = active ? 'Resume ' + nextDef.name : 'Start ' + nextDef.name;
@@ -1750,7 +1763,8 @@ function renderHomeHtml() {
     : (nextDef.items.length + ' exercises · ' + getTargetMinutes() + ' min');
 
   const listHtml = workouts.map(function (w, idx) {
-    const isDone = !!completedIds[w.id];
+    const doneDate = completedIds[w.id];
+    const isDone = !!doneDate;
     const isInProgress = active && active.session.workout === w.id;
     return (
       '<button type="button" class="workout-item" data-start-workout="' + w.id + '" aria-label="Start ' + escapeHtml(w.name) + '">' +
@@ -1758,10 +1772,10 @@ function renderHomeHtml() {
           '<span class="workout-num tabular">' + (idx + 1) + '</span>' +
           '<div>' +
             '<div class="workout-item-title">' + escapeHtml(w.name) + '</div>' +
-            '<div class="workout-item-meta">' + w.items.length + ' exercise' + (w.items.length === 1 ? '' : 's') + (isInProgress ? ' · In progress' : '') + '</div>' +
+            '<div class="workout-item-meta">' + w.items.length + ' exercise' + (w.items.length === 1 ? '' : 's') + (isInProgress ? ' · In progress' : (isDone ? ' · Done ' + formatShortDate(doneDate) : '')) + '</div>' +
           '</div>' +
         '</div>' +
-        (isDone ? '<span class="check-badge" aria-label="Completed this week">' + SVG_CHECK + '</span>' : '<span class="label">Start</span>') +
+        (isDone ? '<span class="row" style="gap:6px;"><span class="pr-tag">Done</span><span class="check-badge" aria-label="Completed this week">' + SVG_CHECK + '</span></span>' : '<span class="label">Start</span>') +
       '</button>'
     );
   }).join('');
@@ -1804,7 +1818,7 @@ function renderHomeHtml() {
       '</button>' +
       tomorrowHtml +
       '<div class="workout-list home-anim home-anim-d2">' + listHtml + '</div>' +
-      '<button type="button" class="btn btn-secondary btn-sm home-anim home-anim-d2" style="width:100%;" id="home-cardio-btn" aria-label="Start cardio session">+ Cardio-only session</button>' +
+      '<button type="button" class="btn btn-secondary btn-sm home-anim home-anim-d2" style="width:100%;" id="home-cardio-btn" aria-label="Start cardio session">' + (cardioDoneToday ? 'Cardio-only session · Done today' : '+ Cardio-only session') + '</button>' +
       '<div class="dot-strip home-anim home-anim-d3" aria-label="Days trained this week">' + dotsHtml + '</div>' +
       '<div class="stack-sm home-anim home-anim-d3" style="gap:6px;align-items:center;text-align:center;">' +
         '<span class="home-count-pill tabular">' + doneCount + ' / ' + totalPlans + ' done this week</span>' +
@@ -3869,6 +3883,7 @@ function bindSettingsEvents() {
           'Restore',
           function () {
             db = normalizeData(parsed);
+            reconcileHistorySessions();
             clearAllCustomMedia().then(function () {
               return migrateLegacyImagesToIdb();
             }).then(function () {
@@ -4320,8 +4335,44 @@ function bindEditPlanEvents() {
 }
 
 /* ============================================================
-   BOOT
+   HISTORY RECONCILIATION & BOOT
    ============================================================ */
+function reconcileHistorySessions() {
+  if (!db || !db.weeks) return;
+  let changed = false;
+  const moves = [];
+  Object.keys(db.weeks).forEach(function (wk) {
+    const arr = (db.weeks[wk] && db.weeks[wk].sessions) || [];
+    arr.forEach(function (s) {
+      if (!s || !s.finished || !hasLoggedWork(s)) return;
+      if (typeof s.pausedAt === 'number' && isFinite(s.pausedAt) && s.pausedAt > 0) {
+        const finishedDate = toLocalDateStr(new Date(s.pausedAt));
+        if (!s.date || finishedDate > s.date) {
+          s.date = finishedDate;
+          changed = true;
+        }
+      }
+      if (s.date) {
+        const expectedWk = getISOWeekInfo(parseLocalDate(s.date)).key;
+        if (expectedWk !== wk) {
+          moves.push({ from: wk, to: expectedWk, session: s });
+          changed = true;
+        }
+      }
+    });
+  });
+  moves.forEach(function (m) {
+    if (db.weeks[m.from] && Array.isArray(db.weeks[m.from].sessions)) {
+      db.weeks[m.from].sessions = db.weeks[m.from].sessions.filter(function (x) { return x.id !== m.session.id; });
+      if (db.weeks[m.from].sessions.length === 0) delete db.weeks[m.from];
+    }
+    if (!db.weeks[m.to]) db.weeks[m.to] = { sessions: [] };
+    db.weeks[m.to].sessions.push(m.session);
+  });
+  if (changed) saveData();
+}
+
+reconcileHistorySessions();
 startSessionClockLoop();
 render();
 migrateLegacyImagesToIdb().then(loadAllCustomMedia).then(function () {
