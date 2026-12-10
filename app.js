@@ -2322,7 +2322,7 @@ function formatLastTimeLine(ex, prev) {
   return 'Last time (' + formatShortDate(prev.date) + '): ' + parts.join(', ');
 }
 
-function renderSingleSetControls(exId, setIdx, subKey, repVal, weightVal, isDone, isPr, item, unitLabel, titleText) {
+function renderSingleSetControls(exId, setIdx, subKey, repVal, weightVal, isDone, isPr, item, unitLabel, titleText, canDelete) {
   const inRange = repVal >= item.min && repVal <= item.max;
   const keyAttr = 'data-ex="' + escapeHtml(exId) + '" data-set="' + setIdx + '"' + (subKey ? ' data-sub="' + subKey + '"' : '');
   return (
@@ -2331,9 +2331,14 @@ function renderSingleSetControls(exId, setIdx, subKey, repVal, weightVal, isDone
         '<span style="font-weight:600;font-size:15px;">' + escapeHtml(titleText) + '</span>' +
         (isDone && isPr ? '<span class="pr-tag" aria-label="Personal record">PR</span>' : '') +
       '</div>' +
-      (isDone
-        ? '<button type="button" class="btn btn-secondary btn-sm" data-action="undo" ' + keyAttr + ' aria-label="Undo ' + escapeHtml(titleText) + '">Undo</button>'
-        : '<button type="button" class="btn btn-accent btn-sm" data-action="done" ' + keyAttr + ' aria-label="Mark ' + escapeHtml(titleText) + ' done">Done</button>') +
+      '<div class="row" style="gap:6px;">' +
+        (canDelete
+          ? '<button type="button" class="btn btn-ghost btn-sm" style="min-height:40px;min-width:36px;padding:0 8px;color:var(--danger);" data-del-set="' + escapeHtml(exId) + '" data-del-idx="' + setIdx + '" aria-label="Delete ' + escapeHtml(titleText) + '">&times;</button>'
+          : '') +
+        (isDone
+          ? '<button type="button" class="btn btn-secondary btn-sm" data-action="undo" ' + keyAttr + ' aria-label="Undo ' + escapeHtml(titleText) + '">Undo</button>'
+          : '<button type="button" class="btn btn-accent btn-sm" data-action="done" ' + keyAttr + ' aria-label="Mark ' + escapeHtml(titleText) + ' done">Done</button>') +
+      '</div>' +
     '</div>' +
     '<div class="set-controls">' +
       '<div class="control-group">' +
@@ -2382,21 +2387,22 @@ function renderWorkoutHtml() {
 
     let bodyHtml = '';
     if (isOpen) {
+      const canDelSet = sets.length > 1;
       const setsHtml = sets.map(function (st, sIdx) {
         if (ex.superset) {
           const bothDone = st.a.done && st.b.done;
           return (
             '<div class="set-block' + (bothDone ? ' done' : '') + '">' +
-              renderSingleSetControls(item.exId, sIdx, 'a', st.a.reps, st.a.weight, st.a.done, !!st.a.pr, item, ex.unit, 'Set ' + (sIdx + 1) + ' · ' + (ex.subA || 'Curl')) +
+              renderSingleSetControls(item.exId, sIdx, 'a', st.a.reps, st.a.weight, st.a.done, !!st.a.pr, item, ex.unit, 'Set ' + (sIdx + 1) + ' · ' + (ex.subA || 'Curl'), canDelSet) +
               '<div class="superset-sub">' +
-                renderSingleSetControls(item.exId, sIdx, 'b', st.b.reps, st.b.weight, st.b.done, !!st.b.pr, item, ex.unit, 'Set ' + (sIdx + 1) + ' · ' + (ex.subB || 'Pushdown')) +
+                renderSingleSetControls(item.exId, sIdx, 'b', st.b.reps, st.b.weight, st.b.done, !!st.b.pr, item, ex.unit, 'Set ' + (sIdx + 1) + ' · ' + (ex.subB || 'Pushdown'), false) +
               '</div>' +
             '</div>'
           );
         }
         return (
           '<div class="set-block' + (st.done ? ' done' : '') + '">' +
-            renderSingleSetControls(item.exId, sIdx, '', st.reps, st.weight, st.done, !!st.pr, item, ex.unit, 'Set ' + (sIdx + 1)) +
+            renderSingleSetControls(item.exId, sIdx, '', st.reps, st.weight, st.done, !!st.pr, item, ex.unit, 'Set ' + (sIdx + 1), canDelSet) +
           '</div>'
         );
       }).join('');
@@ -2806,6 +2812,26 @@ function bindWorkoutEvents() {
         });
       }
       session.sets[exId] = arr;
+      if (session.planSnapshot && Array.isArray(session.planSnapshot.items)) {
+        const snapItem = session.planSnapshot.items.find(function (it) { return it.exId === exId; });
+        if (snapItem) snapItem.sets = arr.length;
+      }
+      saveData();
+      render();
+    };
+  });
+
+  document.querySelectorAll('[data-del-set]').forEach(function (btn) {
+    btn.onclick = function () {
+      const exId = btn.dataset.delSet;
+      const setIdx = Number(btn.dataset.delIdx);
+      const arr = session.sets[exId] || [];
+      if (arr.length <= 1 || setIdx < 0 || setIdx >= arr.length) return;
+      arr.splice(setIdx, 1);
+      if (session.planSnapshot && Array.isArray(session.planSnapshot.items)) {
+        const snapItem = session.planSnapshot.items.find(function (it) { return it.exId === exId; });
+        if (snapItem) snapItem.sets = arr.length;
+      }
       saveData();
       render();
     };
@@ -3445,6 +3471,7 @@ function renderHistSetRow(weekKey, sessionId, exId, setIdx, sub, label, reps, we
         (isPr ? '<span class="pr-tag">PR</span>' : '') +
         '<span class="tabular">' + reps + ' x ' + formatWeight(weight) + ' kg</span>' +
         '<button type="button" class="btn btn-ghost btn-sm" style="min-height:40px;padding:0 8px;" data-edit-set ' + attrs + ' aria-label="Edit ' + escapeHtml(label) + '">Edit</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" style="min-height:40px;min-width:34px;padding:0 6px;color:var(--danger);" data-del-hist-set ' + attrs + ' aria-label="Delete ' + escapeHtml(label) + '">&times;</button>' +
       '</div>' +
     '</div>'
   );
@@ -3581,6 +3608,45 @@ function bindSessionDetailActions(root) {
         sub: btn.dataset.sub
       };
       render();
+    };
+  });
+
+  scope.querySelectorAll('[data-del-hist-set]').forEach(function (btn) {
+    btn.onclick = function () {
+      const wk = btn.dataset.wk;
+      const sid = btn.dataset.sid;
+      const exId = btn.dataset.ex;
+      const setIdx = Number(btn.dataset.idx);
+      const sub = btn.dataset.sub;
+      showConfirm(
+        'Delete set?',
+        'Remove this logged set from your history?',
+        'Delete',
+        function () {
+          const s = getSessionByRef({ weekKey: wk, sessionId: sid });
+          if (s && s.sets && Array.isArray(s.sets[exId]) && s.sets[exId][setIdx]) {
+            const st = s.sets[exId][setIdx];
+            if (sub && st[sub]) {
+              st[sub].done = false;
+              st[sub].pr = false;
+              st.done = false;
+              if ((!st.a || !st.a.done) && (!st.b || !st.b.done)) {
+                s.sets[exId].splice(setIdx, 1);
+              }
+            } else {
+              s.sets[exId].splice(setIdx, 1);
+            }
+            if (!hasLoggedWork(s)) {
+              deleteSession(wk, sid);
+            } else {
+              saveData();
+            }
+          }
+          ui.editingSet = null;
+          render();
+        },
+        true
+      );
     };
   });
 
