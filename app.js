@@ -1141,9 +1141,13 @@ document.addEventListener('visibilitychange', function () {
   }
   if (document.visibilityState === 'visible') {
     if (ui.screen === 'workout') requestWakeLock();
-    const todayStr = toLocalDateStr(new Date());
+    const now = new Date();
+    const todayStr = toLocalDateStr(now);
     if (todayStr !== ui.lastDateStr) {
       ui.lastDateStr = todayStr;
+      ui.calendarYear = now.getFullYear();
+      ui.calendarMonth = now.getMonth();
+      ui.selectedHistoryDate = todayStr;
       render();
     }
   }
@@ -1717,8 +1721,13 @@ document.querySelectorAll('.nav-btn').forEach(function (btn) {
 function renderHomeHtml() {
   const now = new Date();
   const weekInfo = getISOWeekInfo(now);
-  const weekData = db.weeks[weekInfo.key] || { sessions: [] };
-  const finishedThisWeek = weekData.sessions.filter(function (s) { return s.finished; });
+  const finishedThisWeek = getAllSessions()
+    .map(function (entry) { return entry.session; })
+    .filter(function (s) {
+      if (!s.finished || !hasLoggedWork(s)) return false;
+      if (s.date) return getISOWeekInfo(parseLocalDate(s.date)).key === weekInfo.key;
+      return false;
+    });
   const active = findActiveSession();
 
   const completedIds = {};
@@ -2932,15 +2941,35 @@ function bindWorkoutEvents() {
       }
     }
 
+    const finishNow = new Date();
+    const finishDate = toLocalDateStr(finishNow);
+    const finishWeekKey = getISOWeekInfo(finishNow).key;
+    const oldWeekKey = ui.activeSessionRef.weekKey;
+
     session.activeSeconds = getElapsedActiveSeconds(session);
     session.pausedAt = Date.now();
+    session.date = finishDate;
     session.finished = true;
+
+    if (oldWeekKey !== finishWeekKey) {
+      if (db.weeks[oldWeekKey] && Array.isArray(db.weeks[oldWeekKey].sessions)) {
+        db.weeks[oldWeekKey].sessions = db.weeks[oldWeekKey].sessions.filter(function (s) { return s.id !== session.id; });
+        if (db.weeks[oldWeekKey].sessions.length === 0) delete db.weeks[oldWeekKey];
+      }
+      if (!db.weeks[finishWeekKey]) db.weeks[finishWeekKey] = { sessions: [] };
+      db.weeks[finishWeekKey].sessions.push(session);
+    }
+
+    ui.calendarYear = finishNow.getFullYear();
+    ui.calendarMonth = finishNow.getMonth();
+    ui.selectedHistoryDate = finishDate;
+
     saveData();
     stopRestTimer();
 
-    const b = getISOWeekBounds(ui.activeSessionRef.weekKey);
+    const b = getISOWeekBounds(finishWeekKey);
     ui.lastFinished = {
-      weekKey: ui.activeSessionRef.weekKey,
+      weekKey: finishWeekKey,
       sessionId: session.id,
       workoutName: def.name,
       activeSeconds: session.activeSeconds,
