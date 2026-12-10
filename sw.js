@@ -1,4 +1,4 @@
-const CACHE_NAME = 'workout-app-v2';
+const CACHE_NAME = 'workout-app-v3';
 const MEDIA_CACHE = 'workout-media-v1';
 const APP_SHELL = [
   './',
@@ -56,19 +56,25 @@ self.addEventListener('fetch', function (event) {
 
   if (url.origin !== self.location.origin) return;
 
-  // Stale-while-revalidate for app shell (instant launch, background update)
+  // Stale-while-revalidate for app shell (never return HTML fallback for CSS/JS)
   event.respondWith(
     caches.open(CACHE_NAME).then(function (cache) {
       return cache.match(req).then(function (cached) {
         const networkFetch = fetch(req)
           .then(function (res) {
             if (res && res.status === 200) {
-              cache.put(req, res.clone());
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              const isAsset = /\.(css|js|svg|json)$/i.test(url.pathname);
+              if (!isAsset || ct.indexOf('text/html') === -1) {
+                cache.put(req, res.clone());
+              }
             }
             return res;
           })
           .catch(function () {
-            return cached || caches.match('./index.html');
+            if (cached) return cached;
+            if (req.mode === 'navigate') return caches.match('./index.html');
+            return new Response('', { status: 504, statusText: 'Offline' });
           });
         return cached || networkFetch;
       });
