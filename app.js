@@ -309,6 +309,7 @@ function saveData() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
     storageAvailable = true;
+    if (window.GymSync) window.GymSync.markLocalDirty();
     return true;
   } catch (e) {
     storageAvailable = false;
@@ -1137,6 +1138,7 @@ function releaseWakeLock() {
 document.addEventListener('visibilitychange', function () {
   if (document.visibilityState === 'hidden') {
     if (saveDebounceTimer) saveData();
+    if (window.GymSync) window.GymSync.flushPushNow();
     return;
   }
   if (document.visibilityState === 'visible') {
@@ -1150,11 +1152,21 @@ document.addEventListener('visibilitychange', function () {
       ui.selectedHistoryDate = todayStr;
       render();
     }
+    if (window.GymSync) window.GymSync.syncOnFocus();
   }
+});
+
+window.addEventListener('focus', function () {
+  if (window.GymSync) window.GymSync.syncOnFocus();
+});
+
+window.addEventListener('online', function () {
+  if (window.GymSync) window.GymSync.syncOnOnline();
 });
 
 window.addEventListener('pagehide', function () {
   if (saveDebounceTimer) saveData();
+  if (window.GymSync) window.GymSync.flushPushNow();
 });
 
 function unlockAudio() {
@@ -3775,6 +3787,32 @@ function renderSettingsHtml() {
           '</div>' +
         '</div>' +
       '</div>' +
+      '<div class="card stack-sm" id="sync-card">' +
+        '<div class="between">' +
+          '<div class="h2">Cloud sync</div>' +
+          '<span id="sync-badge" class="sync-badge">Local</span>' +
+        '</div>' +
+        '<div id="sync-signed-out-panel" class="stack-sm">' +
+          '<div class="label">Sign in to sync your workouts, bodyweight, and plan across devices.</div>' +
+          '<form id="sync-form" class="sync-form">' +
+            '<input type="email" id="sync-email-input" class="note-input" placeholder="Email" autocomplete="email" required aria-label="Sync email">' +
+            '<input type="password" id="sync-password-input" class="note-input" placeholder="Password" autocomplete="current-password" required aria-label="Sync password">' +
+            '<button type="submit" class="btn btn-primary btn-sm" id="sync-signin-btn">Sign in</button>' +
+          '</form>' +
+          '<div id="sync-error" class="sync-feedback hidden" role="alert"></div>' +
+        '</div>' +
+        '<div id="sync-signed-in-panel" class="stack-sm hidden">' +
+          '<div class="sync-account-info">' +
+            '<div id="sync-account-email" class="sync-email"></div>' +
+            '<div id="sync-last-synced" class="label"></div>' +
+          '</div>' +
+          '<div class="row" style="flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-secondary btn-sm" style="flex:1;" id="sync-now-btn">Sync now</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" id="sync-signout-btn">Sign out</button>' +
+          '</div>' +
+          '<div id="sync-signed-in-msg" class="label hidden"></div>' +
+        '</div>' +
+      '</div>' +
       '<div class="card stack-sm">' +
         '<div class="label">Backup (history, bodyweight, and plan)</div>' +
         '<div class="row" style="flex-wrap:wrap;">' +
@@ -3916,6 +3954,71 @@ function bindSettingsEvents() {
       render();
     };
   });
+
+  updateSyncSettingsUI();
+
+  const syncForm = document.getElementById('sync-form');
+  if (syncForm && window.GymSync) {
+    syncForm.onsubmit = function (e) {
+      e.preventDefault();
+      const emailInp = document.getElementById('sync-email-input');
+      const passInp = document.getElementById('sync-password-input');
+      const signInBtn = document.getElementById('sync-signin-btn');
+      const errEl = document.getElementById('sync-error');
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      }
+      if (signInBtn) {
+        signInBtn.disabled = true;
+        signInBtn.textContent = 'Signing in...';
+      }
+      window.GymSync.signIn(emailInp ? emailInp.value : '', passInp ? passInp.value : '')
+        .then(function (res) {
+          const curPass = document.getElementById('sync-password-input');
+          if (curPass) curPass.value = '';
+          if (res && res.action === 'error' && res.error) {
+            const curErr = document.getElementById('sync-error');
+            if (curErr) {
+              curErr.textContent = res.error;
+              curErr.classList.remove('hidden');
+            }
+          }
+        })
+        .catch(function (err) {
+          const curErr = document.getElementById('sync-error');
+          if (curErr) {
+            curErr.textContent = (err && err.message) ? err.message : 'Sign-in failed.';
+            curErr.classList.remove('hidden');
+          }
+        })
+        .then(function () {
+          const curBtn = document.getElementById('sync-signin-btn');
+          if (curBtn) {
+            curBtn.disabled = false;
+            curBtn.textContent = 'Sign in';
+          }
+        });
+    };
+  }
+
+  const syncNowBtn = document.getElementById('sync-now-btn');
+  if (syncNowBtn && window.GymSync) {
+    syncNowBtn.onclick = function () {
+      syncNowBtn.disabled = true;
+      window.GymSync.syncNow().then(function () {
+        const curBtn = document.getElementById('sync-now-btn');
+        if (curBtn) curBtn.disabled = false;
+      });
+    };
+  }
+
+  const syncSignOutBtn = document.getElementById('sync-signout-btn');
+  if (syncSignOutBtn && window.GymSync) {
+    syncSignOutBtn.onclick = function () {
+      window.GymSync.signOut();
+    };
+  }
 
   document.getElementById('backup-download').onclick = function () {
     const name = 'workout-backup-' + toLocalDateStr(new Date()) + '.json';
@@ -4401,9 +4504,176 @@ function bindEditPlanEvents() {
 }
 
 /* ============================================================
+   CLOUD SYNC INTEGRATION & BOOT
+   ============================================================ */
+function isPlanEdited(plan) {
+  if (!plan || typeof plan !== 'object') return false;
+  const defWorkouts = DEFAULT_WORKOUTS;
+  const workouts = Array.isArray(plan.workouts) ? plan.workouts : [];
+  if (workouts.length !== defWorkouts.length) return true;
+  for (let i = 0; i < defWorkouts.length; i++) {
+    const w = workouts[i];
+    const dw = defWorkouts[i];
+    if (!w || w.id !== dw.id || w.name !== dw.name) return true;
+    const items = Array.isArray(w.items) ? w.items : [];
+    if (items.length !== dw.items.length) return true;
+    for (let j = 0; j < dw.items.length; j++) {
+      const it = items[j];
+      const dit = dw.items[j];
+      if (!it || it.exId !== dit.exId || it.sets !== dit.sets || it.min !== dit.min || it.max !== dit.max || (it.restSeconds || null) !== (dit.restSeconds || null)) {
+        return true;
+      }
+    }
+  }
+  const exMap = plan.exercises && typeof plan.exercises === 'object' ? plan.exercises : {};
+  const defKeys = Object.keys(DEFAULT_EXERCISES);
+  if (Object.keys(exMap).length !== defKeys.length) return true;
+  for (let k = 0; k < defKeys.length; k++) {
+    const exId = defKeys[k];
+    const ex = exMap[exId];
+    const dex = DEFAULT_EXERCISES[exId];
+    if (!ex || ex.name !== dex.name || ex.restType !== dex.restType || ex.unit !== dex.unit || ex.cue !== dex.cue || Boolean(ex.excludeFromVolume) !== Boolean(dex.excludeFromVolume) || Boolean(ex.superset) !== Boolean(dex.superset) || (ex.subA || '') !== (dex.subA || '') || (ex.subB || '') !== (dex.subB || '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUserContent(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (data.weeks && typeof data.weeks === 'object') {
+    const wkKeys = Object.keys(data.weeks);
+    for (let i = 0; i < wkKeys.length; i++) {
+      const wk = data.weeks[wkKeys[i]];
+      const sessions = wk && Array.isArray(wk.sessions) ? wk.sessions : [];
+      for (let j = 0; j < sessions.length; j++) {
+        const s = sessions[j];
+        if (!s) continue;
+        if (s.finished) return true;
+        if (s.cardio && s.cardio.done) return true;
+        if (s.sets && typeof s.sets === 'object') {
+          const exIds = Object.keys(s.sets);
+          for (let k = 0; k < exIds.length; k++) {
+            const arr = s.sets[exIds[k]];
+            if (Array.isArray(arr) && arr.some(function (st) {
+              return st && (st.a ? (st.a.done || (st.b && st.b.done)) : st.done);
+            })) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (Array.isArray(data.bodyweight) && data.bodyweight.length > 0) return true;
+  if (data.tomorrowPlan && ((data.tomorrowPlan.text && String(data.tomorrowPlan.text).trim()) || data.tomorrowPlan.workoutId)) {
+    return true;
+  }
+  return isPlanEdited(data.plan);
+}
+
+function formatLastSynced(iso) {
+  if (!iso) return 'Never';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return 'Never';
+  const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (toLocalDateStr(d) === toLocalDateStr(new Date())) {
+    return 'Today, ' + timeStr;
+  }
+  return MONTHS_SHORT[d.getMonth()] + ' ' + d.getDate() + ', ' + timeStr;
+}
+
+function updateSyncSettingsUI(status) {
+  const badge = document.getElementById('sync-badge');
+  if (!badge) return;
+  const s = status || (window.GymSync ? window.GymSync.getStatus() : {
+    signedIn: false, state: 'local', lastSyncedAt: '', email: '', offline: false, message: ''
+  });
+  const badgeMap = {
+    local: { label: 'Local', cls: 'sync-badge' },
+    syncing: { label: 'Syncing', cls: 'sync-badge is-syncing' },
+    synced: { label: 'Synced', cls: 'sync-badge is-synced' },
+    error: { label: 'Error', cls: 'sync-badge is-error' }
+  };
+  const cfg = badgeMap[s.state] || badgeMap.local;
+  badge.textContent = cfg.label;
+  badge.className = cfg.cls;
+
+  const outPanel = document.getElementById('sync-signed-out-panel');
+  const inPanel = document.getElementById('sync-signed-in-panel');
+  const emailEl = document.getElementById('sync-account-email');
+  const lastEl = document.getElementById('sync-last-synced');
+  const inMsg = document.getElementById('sync-signed-in-msg');
+  const errEl = document.getElementById('sync-error');
+
+  if (s.signedIn) {
+    if (outPanel) outPanel.classList.add('hidden');
+    if (inPanel) inPanel.classList.remove('hidden');
+    if (emailEl) emailEl.textContent = s.email || 'Signed in';
+    if (lastEl) lastEl.textContent = 'Last synced: ' + formatLastSynced(s.lastSyncedAt);
+    if (inMsg) {
+      if (s.offline) {
+        inMsg.textContent = 'Offline — changes saved locally.';
+        inMsg.className = 'label';
+      } else if (s.state === 'error' && s.message) {
+        inMsg.textContent = s.message;
+        inMsg.className = 'sync-feedback';
+      } else {
+        inMsg.textContent = '';
+        inMsg.className = 'label hidden';
+      }
+    }
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    }
+  } else {
+    if (outPanel) outPanel.classList.remove('hidden');
+    if (inPanel) inPanel.classList.add('hidden');
+    if (errEl) {
+      if (s.state === 'error' && s.message) {
+        errEl.textContent = s.message;
+        errEl.classList.remove('hidden');
+      } else {
+        errEl.textContent = '';
+        errEl.classList.add('hidden');
+      }
+    }
+  }
+}
+
+function applyRemoteData(remoteData) {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+  }
+  db = normalizeData(remoteData);
+  reconcileHistorySessions(true);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    storageAvailable = true;
+    db = loadData();
+  } catch (e) {
+    storageAvailable = false;
+  }
+  sessionsCache = null;
+  lastExHistoryCache = null;
+  if (ui.activeSessionRef && !getSessionByRef(ui.activeSessionRef)) {
+    ui.activeSessionRef = null;
+    if (ui.screen === 'workout') ui.screen = 'home';
+  }
+  if (ui.lastFinished && !getSessionByRef(ui.lastFinished)) {
+    ui.lastFinished = null;
+    if (ui.screen === 'finish') ui.screen = 'home';
+  }
+  applyTheme();
+  render();
+}
+
+/* ============================================================
    HISTORY RECONCILIATION & BOOT
    ============================================================ */
-function reconcileHistorySessions() {
+function reconcileHistorySessions(skipSave) {
   if (!db || !db.weeks) return;
   let changed = false;
   const moves = [];
@@ -4435,12 +4705,21 @@ function reconcileHistorySessions() {
     if (!db.weeks[m.to]) db.weeks[m.to] = { sessions: [] };
     db.weeks[m.to].sessions.push(m.session);
   });
-  if (changed) saveData();
+  if (changed && !skipSave) saveData();
 }
 
 reconcileHistorySessions();
 startSessionClockLoop();
 render();
+if (window.GymSync) {
+  window.GymSync.init({
+    storageKey: STORAGE_KEY,
+    getLocalData: function () { return db; },
+    applyRemoteData: applyRemoteData,
+    hasUserContent: hasUserContent,
+    onStatusChange: updateSyncSettingsUI
+  });
+}
 migrateLegacyImagesToIdb().then(loadAllCustomMedia).then(function () {
   if (ui.screen === 'workout' || ui.screen === 'edit-plan') {
     render();

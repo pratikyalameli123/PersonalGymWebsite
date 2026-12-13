@@ -1,9 +1,10 @@
-const CACHE_NAME = 'workout-app-v3';
+const CACHE_NAME = 'workout-app-v4';
 const MEDIA_CACHE = 'workout-media-v1';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
+  './sync.js',
   './app.js',
   './manifest.json',
   './icon.svg'

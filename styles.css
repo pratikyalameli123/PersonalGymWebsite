@@ -1330,6 +1330,93 @@ body.in-workout #app {
   }
 }
 
+/* Cloud sync */
+.sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sync-badge::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.7;
+}
+
+.sync-badge.is-synced {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.sync-badge.is-synced::before {
+  opacity: 1;
+}
+
+.sync-badge.is-syncing {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.sync-badge.is-error {
+  background: rgba(180, 35, 24, 0.1);
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.sync-badge.is-error::before {
+  opacity: 1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .sync-badge.is-error {
+    background: rgba(240, 68, 56, 0.16);
+  }
+}
+
+:root[data-theme="dark"] .sync-badge.is-error {
+  background: rgba(240, 68, 56, 0.16);
+}
+
+.sync-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sync-account-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sync-email {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-feedback {
+  font-size: 13px;
+  color: var(--danger);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition: none !important;
